@@ -9,7 +9,7 @@
 // segment that ends in the CLEAR or OVER mode, because the real game then moves on to another level.
 import { readFileSync } from 'node:fs';
 import { Game, MODE } from '../../web/engine.js';
-import { makeTables, compileLevel, parseLevelText } from '../../web/model.js';
+import { makeTables, compileLevel, parseLevelText } from '../../web/model.mjs';
 
 const spec = JSON.parse(readFileSync(0, 'utf8'));
 const tables = makeTables(spec.tiles);
@@ -40,7 +40,7 @@ console.log(
   JSON.stringify({
     compiled: {
       map: Array.from(compiled.map.slice(0, 960)), spawn: compiled.spawn, items: compiled.items, stars: compiled.stars,
-      dots: compiled.dots, doors: compiled.doors, pegs: compiled.pegs,
+      dots: compiled.dots, doors: compiled.doors, pegs: compiled.pegs, slides: compiled.slides,
     },
     records,
   }),

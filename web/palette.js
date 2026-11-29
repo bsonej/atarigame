@@ -1,3 +1,5 @@
+import { BLADE_W } from './model.mjs';
+
 // What the palette offers: single tiles, the two markers that are not tiles (player start, peg), the eraser,
 // and "stamps" - ready-made arrangements (a stair, a belt, a block for a peg to patrol) dropped in one go.
 //
@@ -13,7 +15,15 @@ export const GROUPS = [
       { kind: 'tile', name: 'PLATFORM', tip: 'Thin platform: one-way. Jump up through it, land on top. Has dots too' },
       { kind: 'tile', name: 'ICE', tip: 'Ice: slow to start, slow to stop, slides far' },
       { kind: 'tile', name: 'ROLLER', tip: 'Roller: like ice, but grips sooner' },
-      { kind: 'tile', name: 'TRAMPOLINE', tip: 'Trampoline: always exactly 6 tiles wide. Walk over it as over any platform (no dots), but JUMP onto it (walking or falling onto it does nothing) and it bounces you straight up, just high enough to land on the next surface above you in your column (up to 14 tiles; nothing there, no bounce)' },
+    ],
+  },
+  {
+    title: 'Sliding platforms',
+    items: [
+      { kind: 'slide', ch: 'r', name: 'SLIDE_R', arrow: '→', tip: 'Slides right. Looks like a normal platform until a jump is about to land on it: then the whole run steps right, one tile a frame, and the landing is gone. Walking on it, or jumping off it, leaves it put. A fall of more than 7 tiles afterwards is death, the same as any other fall' },
+      { kind: 'slide', ch: 'l', name: 'SLIDE_L', arrow: '←', tip: 'Slides left, one tile a frame, when a jump is about to come down on it. Otherwise it is a solid platform' },
+      { kind: 'slide', ch: 'u', name: 'SLIDE_U', arrow: '↑', tip: 'Slides up, one tile a frame, when a jump is about to come down on it. Otherwise it is a solid platform' },
+      { kind: 'slide', ch: 'd', name: 'SLIDE_D', arrow: '↓', tip: 'Slides down, one tile a frame, when a jump is about to come down on it. Otherwise it is a solid platform' },
     ],
   },
   {
@@ -47,7 +57,7 @@ export const GROUPS = [
       { kind: 'tile', name: 'LADDER', tip: 'Ladder: climb with up and down' },
       { kind: 'tile', name: 'STAIR', tip: 'Step: a thin ledge to jump up onto (you can walk straight past it and jump up through it)' },
       { kind: 'tile', name: 'SLIDE_R', tip: 'Chute down: a vertical screw. Walk into it (from a floor it replaces, at the top) and it carries you down to its end, joystick ignored. Not solid and nothing stands on it: in the air you pass straight through. Stack it into a single-wide column; no diagonals, nothing beside it' },
-      { kind: 'tile', name: 'SLIDE_L', tip: 'Chute up: a vertical screw whose thread climbs. Walk into it and it carries you up to its top, where you hop out the way you were facing onto the platform beside it (put one level with the top). Single-wide column, no diagonals' },
+      { kind: 'tile', name: 'SLIDE_L', tip: 'Chute up: press up while you are on it and it carries you to the top, where you hop out onto the platform beside the top. Walking onto it without pressing up is just a walk along the platform. Single-wide column, no diagonals' },
     ],
   },
   {
@@ -56,7 +66,15 @@ export const GROUPS = [
       { kind: 'tile', name: 'SPIKE', tip: 'Spikes: deadly' },
       { kind: 'tile', name: 'EXPLOSIVE', tip: 'Bomb block: explodes about a second after you step on it' },
       { kind: 'tile', name: 'VANISH', tip: 'Vanishing block: goes after you step on it, comes back later' },
-      { kind: 'peg', tip: 'Peg: stand it on a block; it patrols the block and pushes you off the end' },
+      { kind: 'peg', tip: 'Peg: stand it on a block; it patrols the block, faces the way it is going, and pushes you off the end' },
+      { kind: 'lpeg', tip: 'Laser peg: patrols like a peg. Blue, and the picture faces the way it is going. Moving toward you on its line, it fires a red bolt for a fifth of a second' },
+    ],
+  },
+  {
+    title: 'Buttons and falling',
+    items: [
+      { kind: 'tile', name: 'BUTTON', tip: 'Button: draw it any length. Walk onto it, or let a falling part land on it, and it sets off whatever you link it to. When you finish drawing one the editor asks you to click what it sets off: a bomb block, a vanishing block or a sliding platform (click it), or ordinary blocks that fall (drag a box over them). A falling part stays down on a button for good; you must step off' },
+      { kind: 'link', tip: 'Link tool: click a button to choose again what it sets off. Click a linked thing again to unlink it' },
     ],
   },
   {
@@ -85,7 +103,9 @@ export const STAMPS = [
   { label: 'Belt left', cells: row('CONV_L', 8), tip: '8 belt tiles moving left' },
   { label: 'Ice', cells: row('ICE', 8), tip: '8 ice tiles' },
   { label: 'Roller', cells: row('ROLLER', 8), tip: '8 roller tiles' },
-  { label: 'Trampoline', cells: row('TRAMPOLINE', 6), tip: '6 trampoline tiles, the only size: jump onto them and they bounce you up to the platform above' },
+  { label: 'Trampoline', cells: row('TRAMPOLINE', 6), tip: 'One trampoline, always 6 tiles, dropped as a single piece. It is not painted one tile at a time' },
+  { label: 'Blades', cells: row('BLADE', BLADE_W), tip: `One blade hazard, always ${BLADE_W} tiles. Triangles close from both ends; touching one kills. Open, there is room to fall through between them, and that landing is safe from any height. Put it in the row he walks through, over a floor. [ and ] on it set a delay in half-seconds after the first blade; with none, it matches the first` },
+  { label: 'Button', cells: row('BUTTON', 4), tip: '4 button tiles: any length works. The editor then asks what it sets off' },
   { label: 'Teleport', cells: row('TELEPORT', 3), tip: '3 teleport tiles = one teleporter. You need at least two teleporters in a level (a second stamp elsewhere); tiles that touch are one teleporter' },
   { label: 'One-use teleport', cells: row('TELEPORT_ONCE', 3), tip: '3 one-use teleport tiles = one teleporter that turns into brick after you leave by it' },
   { label: 'Bombs', cells: row('EXPLOSIVE', 4), tip: '4 bomb blocks: setting one off chains to its neighbours' },
@@ -94,10 +114,15 @@ export const STAMPS = [
   { label: 'Stairs up right', cells: diag('STAIR', 4, true), tip: 'Steps rising to the right: jump up each one' },
   { label: 'Stairs up left', cells: diag('STAIR', 4, false), tip: 'Steps rising to the left' },
   { label: 'Chute down', cells: Array.from({ length: 3 }, (_, i) => [0, i, 'SLIDE_R']), tip: 'A down chute 3 tiles tall (a single-wide column: put it through a gap in the floor, with room to land below)' },
-  { label: 'Chute up', cells: Array.from({ length: 3 }, (_, i) => [0, i, 'SLIDE_L']), tip: 'An up chute 3 tiles tall: its top should be level with the platform you hop out onto' },
+  { label: 'Chute up', cells: Array.from({ length: 3 }, (_, i) => [0, i, 'SLIDE_L']), tip: 'An up chute 3 tiles tall: press up on it to ride to the top, which should be level with the platform you hop out onto. Without up it is a walk' },
   { label: 'Peg block', cells: [...row('BRICK', 8).map(([c, , n]) => [c, 1, n]), [1, 0, 'PEG']], tip: 'A block with a peg on it that patrols to the far end' },
+  { label: 'Laser peg', cells: [...row('BRICK', 8).map(([c, , n]) => [c, 1, n]), [1, 0, 'LPEG']], tip: 'A block with a laser peg. It faces the way it patrols and fires a short red bolt along its line' },
   { label: 'Items', cells: Array.from({ length: 5 }, (_, i) => [i * 2, 0, 'ITEM']), tip: '5 items, a tile apart' },
 ];
+
+export const SLIDE_CHAR = { SLIDE_R: 'r', SLIDE_L: 'l', SLIDE_U: 'u', SLIDE_D: 'd' };
+export const SLIDE_NAME = { r: 'SLIDE_R', l: 'SLIDE_L', u: 'SLIDE_U', d: 'SLIDE_D' };
+export const SLIDE_ARROW = { r: '→', l: '←', u: '↑', d: '↓' };
 
 /** Every tile name the palette and stamps can place (the test uses this). */
 export function offeredTiles() {
@@ -105,6 +130,89 @@ export function offeredTiles() {
   for (const g of GROUPS) for (const it of g.items) if (it.kind === 'tile') names.add(it.name);
   for (const s of STAMPS) for (const [, , n] of s.cells) names.add(n);
   return names;
+}
+
+/** True when these stamp cells are one trampoline: six tiles in a row, and nothing else. */
+export function isTrampolinePiece(cells) {
+  if (!cells || cells.length !== 6) return false;
+  const cols = cells.map(([dc, dr, name]) => (dr === 0 && name === 'TRAMPOLINE' ? dc : NaN)).sort((a, b) => a - b);
+  return cols.every((dc, i) => dc === i);
+}
+export function trampolineSpan(row, c) {
+  if (!row || row[c] !== 'T') return null;
+  let a = c;
+  let b = c;
+  while (a > 0 && row[a - 1] === 'T') a--;
+  while (b + 1 < row.length && row[b + 1] === 'T') b++;
+  return [a, b];
+}
+
+/**
+ * Grow a selection so a trampoline is taken whole. Any selected cell of a run pulls in the rest of that run,
+ * including tiles that were outside the rectangle.
+ */
+export function absorbTrampolines(grid, sel) {
+  let { c0, r0, c1, r1 } = sel;
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        const span = trampolineSpan(grid[r], c);
+        if (!span) continue;
+        if (span[0] < c0) {
+          c0 = span[0];
+          grew = true;
+        }
+        if (span[1] > c1) {
+          c1 = span[1];
+          grew = true;
+        }
+      }
+    }
+  }
+  return { c0, r0, c1, r1 };
+}
+
+const bladeChar = (ch) => ch === 'B' || (ch >= '0' && ch <= '7');
+
+/** The run of blade tiles containing column c, or null. A digit 0-7 is the delay in the middle tile. */
+export function bladeSpan(row, c) {
+  if (!row || !bladeChar(row[c])) return null;
+  let a = c;
+  let b = c;
+  while (a > 0 && bladeChar(row[a - 1])) a--;
+  while (b + 1 < row.length && bladeChar(row[b + 1])) b++;
+  return [a, b];
+}
+
+export function isBladePiece(cells) {
+  if (!cells || cells.length !== BLADE_W) return false;
+  const cols = cells.map(([dc, dr, name]) => (dr === 0 && name === 'BLADE' ? dc : NaN)).sort((a, b) => a - b);
+  return cols.every((dc, i) => dc === i);
+}
+
+export function absorbBlades(grid, sel) {
+  let { c0, r0, c1, r1 } = sel;
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        const span = bladeSpan(grid[r], c);
+        if (!span) continue;
+        if (span[0] < c0) {
+          c0 = span[0];
+          grew = true;
+        }
+        if (span[1] > c1) {
+          c1 = span[1];
+          grew = true;
+        }
+      }
+    }
+  }
+  return { c0, r0, c1, r1 };
 }
 
 /**

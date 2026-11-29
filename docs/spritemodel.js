@@ -329,7 +329,7 @@ export class SpriteDoc {
 // A timeline is a list of ticks, one per video frame, {name, lift}: the frame to show and how many pixels he is above
 // the ground. The walk and the jump follow choose_frame in src/main.s and engine.js (updatePlayer).
 
-const JUMP_DY = [3, 3, 3, 3, 3, 2, 2, 2, 2, 1, 1, 1, 0]; // rise per frame, the same as the game's jump table
+const JUMP_DY = [3, 3, 2, 3, 3, 3, 3, 3, 2, 2, 2, 2, 1, 1, 1, 0]; // rise per frame, the same as the game's jump table
 const FALL_SLOW = 4; // falling is slower: 1 pixel a frame for the first FALL_SLOW pixels, then 1, 1, 2 up to FALL_FAST, then 2
 const FALL_FAST = 16;
 

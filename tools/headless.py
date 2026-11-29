@@ -235,7 +235,7 @@ class Game:
             self.proc.kill()
             self.proc.wait(timeout=5)
 
-    def __enter__(self) -> "Game":
+    def __enter__(self) -> Game:
         return self
 
     def __exit__(self, *exc) -> None:

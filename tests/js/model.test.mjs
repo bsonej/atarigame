@@ -1,10 +1,10 @@
-// web/model.js and web/palette.js. Run with: node --test tests/js
+// web/model.mjs and web/palette.js. Run with: node --test tests/js
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
-import { applyCaps, applyTwins, parseLevelText, compileLevel, serializeLevel, titleOf, blankRows, COLS, ROWS } from '../../web/model.js';
-import { GROUPS, STAMPS, offeredTiles } from '../../web/palette.js';
+import { applyCaps, applyTwins, parseLevelText, compileLevel, serializeLevel, titleOf, blankRows, COLS, ROWS, bladeRuns, bladeDelays, slideRuns } from '../../web/model.mjs';
+import { GROUPS, STAMPS, offeredTiles, trampolineSpan, absorbTrampolines, isTrampolinePiece, bladeSpan, isBladePiece } from '../../web/palette.js';
 import { Atlas, chuteFrame } from '../../web/render.js';
 import { api, tables, ROOT, room } from './helpers.mjs';
 
@@ -18,7 +18,7 @@ test('every tile with a map character can be placed from the palette (except the
 
 test('the palette only names tiles that exist, and every stamp fits on the board', () => {
   const names = new Set(api.tiles.map((t) => t.name));
-  for (const n of offeredTiles()) assert.ok(n === 'PEG' || names.has(n), n);
+  for (const n of offeredTiles()) assert.ok(n === 'PEG' || n === 'LPEG' || names.has(n), n);
   for (const s of STAMPS) {
     const w = Math.max(...s.cells.map((c) => c[0])) + 1;
     const h = Math.max(...s.cells.map((c) => c[1])) + 1;
@@ -67,14 +67,14 @@ test('a peg sweeps the whole platform: tiles of every kind count, only a solid i
   const run = room({ '10,5': 'p', '11,4': '#>(^S~=H\\#' });
   const ok = compileLevel(run, tables);
   assert.deepEqual(ok.errors, []);
-  assert.deepEqual(ok.pegs, [[16, 80, 16, 52, 1]], 'columns 4-13');
+  assert.deepEqual(ok.pegs, [[16, 80, 16, 52, 1, 0]], 'columns 4-13');
   // the same, with the marker nearer the right end: it starts there going left
-  assert.deepEqual(compileLevel(room({ '10,12': 'p', '11,4': '#>(^S~=H\\#' }), tables).pegs, [[52, 80, 16, 52, 255]]);
+  assert.deepEqual(compileLevel(room({ '10,12': 'p', '11,4': '#>(^S~=H\\#' }), tables).pegs, [[52, 80, 16, 52, 255, 0]]);
   // a solid in the peg's own row (a wall) ends the run; items, doors and gaps end it too
-  assert.deepEqual(compileLevel(room({ '10,5': 'p', '10,9': 'W', '11,4': '#>(^S~=H\\#' }), tables).pegs, [[16, 80, 16, 32, 1]]);
-  assert.deepEqual(compileLevel(room({ '10,5': 'p', '11,4': '##*#####' }), tables).pegs, [[20, 80, 16, 20, 255]]);
+  assert.deepEqual(compileLevel(room({ '10,5': 'p', '10,9': 'W', '11,4': '#>(^S~=H\\#' }), tables).pegs, [[16, 80, 16, 32, 1, 0]]);
+  assert.deepEqual(compileLevel(room({ '10,5': 'p', '11,4': '##*#####' }), tables).pegs, [[20, 80, 16, 20, 255, 0]]);
   // things standing on the platform that are not solid (a step, a spike, a ladder) do not end it
-  assert.deepEqual(compileLevel(room({ '10,5': 'p', '10,7': 'S^H', '11,4': '########' }), tables).pegs, [[16, 80, 16, 44, 1]]);
+  assert.deepEqual(compileLevel(room({ '10,5': 'p', '10,7': 'S^H', '11,4': '########' }), tables).pegs, [[16, 80, 16, 44, 1, 0]]);
 });
 
 test('a peg needs a block under it that is at least two wide', () => {
@@ -82,7 +82,13 @@ test('a peg needs a block under it that is at least two wide', () => {
   assert.ok(compileLevel(room({ '10,5': 'p', '11,5': '#' }), tables).errors.some((e) => /only one tile wide/.test(e.msg)));
   const ok = compileLevel(room({ '10,5': 'p', '11,4': '######' }), tables);
   assert.deepEqual(ok.errors, []);
-  assert.deepEqual(ok.pegs, [[16, 80, 16, 36, 1]]);
+  assert.deepEqual(ok.pegs, [[16, 80, 16, 36, 1, 0]]);
+});
+
+test('a laser peg is the same patrol with a kind byte', () => {
+  const g = compileLevel(room({ '10,5': 'q', '11,4': '######' }), tables);
+  assert.deepEqual(g.errors, []);
+  assert.deepEqual(g.pegs, [[16, 80, 16, 36, 1, 1]]);
 });
 
 test('a level file survives parse and serialise', () => {
@@ -224,6 +230,39 @@ test('the editor draws the thread the way the game does (same rows at the same f
   }
 });
 
+test('a trampoline run is one piece: the span, a partial selection, and the 6-tile stamp', () => {
+  const row = '.TTTTTT.'.split('');
+  assert.deepEqual(trampolineSpan(row, 3), [1, 6]);
+  assert.equal(trampolineSpan(row, 0), null);
+  const grid = [row];
+  assert.deepEqual(absorbTrampolines(grid, { c0: 4, r0: 0, c1: 4, r1: 0 }), { c0: 1, r0: 0, c1: 6, r1: 0 });
+  assert.equal(isTrampolinePiece(STAMPS.find((s) => s.label === 'Trampoline').cells), true);
+  assert.equal(isTrampolinePiece([[0, 0, 'TRAMPOLINE'], [1, 0, 'TRAMPOLINE']]), false);
+  assert.equal(GROUPS.some((g) => g.items.some((i) => i.name === 'TRAMPOLINE')), false);
+  assert.deepEqual(STAMPS.find((s) => s.label === 'Trampoline').cells.map((c) => c[2]), Array(6).fill('TRAMPOLINE'));
+  assert.ok(offeredTiles().has('TRAMPOLINE'), 'the stamp is how it is placed');
+});
+
+test('a blade hazard is one piece of 7, and a middle digit is its delay after the first', () => {
+  const row = '.BBBBBBB.BBB2BBB.';
+  assert.deepEqual(bladeSpan(row, 3), [1, 7]);
+  assert.equal(isBladePiece(STAMPS.find((s) => s.label === 'Blades').cells), true);
+  assert.equal(GROUPS.some((g) => g.items.some((i) => i.name === 'BLADE')), false);
+  const grid = ['.'.repeat(40), 'BBBBBBB' + '.'.repeat(20) + 'BBB3BBB' + '.'.repeat(6), 'BBB2BBB' + '.'.repeat(33)];
+  const { runs, problems } = bladeRuns(grid);
+  assert.deepEqual(problems, []);
+  assert.deepEqual(runs, [
+    { c: 0, r: 1, off: null },
+    { c: 27, r: 1, off: 3 },
+    { c: 0, r: 2, off: 2 },
+  ]);
+  assert.deepEqual(bladeDelays(runs).map((b) => b.off), [0, 3, 2]);
+  assert.deepEqual(bladeDelays([{ c: 0, r: 1, off: 2 }, { c: 0, r: 2, off: null }]).map((b) => b.off), [2, 2]);
+  assert.equal(bladeRuns(['.', 'BBB']).problems[0].msg.includes('always 7'), true);
+  assert.equal(bladeRuns(['BBBBB' + '.'.repeat(35)]).problems.length, 1, 'the old width is refused');
+  assert.equal(bladeRuns(['B2BBBBB' + '.'.repeat(33)]).problems.length, 1, 'the digit goes in the middle');
+});
+
 test('the palette offers the chutes and the ready-made runs, and not the twins', () => {
   const offered = offeredTiles();
   assert.ok(offered.has('SLIDE_R') && offered.has('SLIDE_L'));
@@ -278,4 +317,19 @@ test('both teleport tiles are drawn, glowing too', () => {
   assert.ok(t.every((x) => x.glow && x.solid));
   assert.notDeepEqual(t[0].rows, t[1].rows);
   assert.equal(tables.canon[T.TELEPORT | 0x80], T.TELEPORT);
+});
+
+test('a line of the same sliding platform is one run, and the map shows ordinary brick', () => {
+  const rows = room({ '10,4': 'rrrr', '8,20': 'u', '9,20': 'u', '10,20': 'u' });
+  const found = slideRuns(rows);
+  assert.deepEqual(found.problems, []);
+  assert.deepEqual(found.runs, [
+    { c: 4, r: 10, len: 4, dir: 0, horiz: 1 },
+    { c: 20, r: 8, len: 3, dir: 3, horiz: 0 },
+  ]);
+  const compiled = compileLevel(rows, tables);
+  assert.deepEqual(compiled.errors, []);
+  assert.equal(tables.canon[compiled.map[10 * 40 + 4]], T.BRICK);
+  assert.equal(tables.canon[compiled.map[8 * 40 + 20]], T.BRICK);
+  assert.notEqual(compiled.map[10 * 40 + 4], T.WALL);
 });

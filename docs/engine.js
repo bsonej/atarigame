@@ -15,14 +15,39 @@ export const STATE = { GROUND: 0, AIR: 1, CLIMB: 2, RIDE: 3 }; // RIDE: carried 
 // Sprite frames (assets/sprites.txt): families to which `face` (0 at you, 1 right, 2 left) is added.
 export const FRAME = { STAND: 0, LEAN: 3, SQUASH: 5, STRETCH: 8, DIE_A: 11, DIE_B: 12 };
 const LAND_FRAMES = 4; // how long he stays squashed after landing
-const HOP_JT = 8; // the hop out of the top of an up chute starts this far into the jump table (5 pixels up) ...
+const HOP_JT = 11; // the hop out of the top of an up chute starts this far into the jump table (5 pixels up) ...
 const HOP_FRAMES = 4; // ... and drifts sideways this many pixels (enough to leave the chute's column)
-const BOUNCE_ROWS = 14; // a trampoline looks this many tile rows up his column for something to bounce him to ...
+const BOUNCE_ROWS = 14; // a trampoline looks this many tile rows up for something to bounce him to ...
 const BOUNCE_TOP = 24; // ... but not above this pixel line (tile row 3: a surface higher could not be landed on)
-const BOUNCE_JT = 3; // a bounce is the jump's last 17 pixels (JUMP_DY from index 3) after bn frames of 3 pixels each
+const BOUNCE_NEAR = 3; // ... and this many tiles to either side, when his own column has no real landing
+const BOUNCE_JT = 6; // a bounce is the jump's last 17 pixels (JUMP_DY from index 6) after bn frames of 3 pixels each
+const BOUNCE_OPEN = 2; // nothing above: BOUNCE_N[2] rises 26 pixels, and the next landing bounces too
 export const FALL_SLOW = 4; // falling is slower than rising: the first FALL_SLOW pixels of a fall take a pixel a frame, then up to
 export const FALL_FAST = 16; // FALL_FAST it is 1, 1, 2 pixels on successive frames (a pixel and a third a frame), after that 2
 const SPIKE_TOP = 1; // a spike tile's tips are on this line of the tile (assets/tiles.txt): feet below it are hurt
+// One row per tenth of a second. Twenty rows sitting open (2 seconds), then the point of each wedge walks
+// two pixels a tenth until they meet, then back. 0 is the gap. Names are frames of BLADE, so any of them kills.
+// A hazard is BLADE_W tiles wide: a wedge 2 pixels long grows to 14 (half of the 28), one tile at a time as
+// A (2 pixels), BLADE (4, pointed), C (6, nearly full) and E (full); the right wedge uses the mirrored frames.
+export const BLADE_W = 7;
+const BLADE_OPEN = ['BLADE_A', 0, 0, 0, 0, 0, 'BLADE_B'];
+const BLADE_W4 = ['BLADE', 0, 0, 0, 0, 0, 'BLADE_R'];
+const BLADE_W6 = ['BLADE_C', 'BLADE_A', 0, 0, 0, 'BLADE_B', 'BLADE_D'];
+const BLADE_W8 = ['BLADE_E', 'BLADE', 0, 0, 0, 'BLADE_R', 'BLADE_E'];
+const BLADE_W10 = ['BLADE_E', 'BLADE_C', 'BLADE_A', 0, 'BLADE_B', 'BLADE_D', 'BLADE_E'];
+const BLADE_W12 = ['BLADE_E', 'BLADE_E', 'BLADE', 0, 'BLADE_R', 'BLADE_E', 'BLADE_E'];
+const BLADE_SHUT = ['BLADE_E', 'BLADE_E', 'BLADE_C', 'BLADE_X', 'BLADE_D', 'BLADE_E', 'BLADE_E'];
+export const BLADE_PIC = [...Array(20).fill(BLADE_OPEN), BLADE_W4, BLADE_W6, BLADE_W8, BLADE_W10, BLADE_W12, BLADE_SHUT, BLADE_W12, BLADE_W10, BLADE_W8, BLADE_W6, BLADE_W4];
+
+/** Picture row for a blade `offHalf` half-seconds after the first, at tenth `clock` (already wrapped).
+ *  `elapsed` is tenths since the level started: until a delay has actually passed, the blade stays open
+ *  instead of showing the tail of a cycle that never happened. Leave it out for a clock that has been running. */
+export function bladeFrame(clock, offHalf, elapsed = null) {
+  const n = BLADE_PIC.length;
+  const off = offHalf * 5;
+  if (elapsed !== null && elapsed < off) return 0;
+  return (clock - (off % n) + n) % n;
+}
 
 const KIND_EXPL = 0;
 const KIND_VANISH = 1;
@@ -36,14 +61,19 @@ const VANISH_BACK = 180;
 const CHAIN_FUSE = 8;
 const BOOM_FRAMES = 8;
 const PEG_WAIT = 40;
+const LINK_ARM = 0; // the entry types of a level's link table (model.mjs)
+const LINK_SLIDE = 1;
+const LASER_BYTE = 0xff; // glyph 127 with the alt-colour bit: the bolt, one row of the peg's tile
 const SLICK_MAX = 20;
 const ROLLER_LONG = 8; // a roller this long (or longer) has the most grip
-const MAX_FALL = 64;
+const MAX_FALL = 56; // further than 7 tiles kills, unless the landing is a trampoline
 const SPR_H = 16;
 export const START_LIVES = 3;
 const ITEM_POINTS = 10;
 const DOT_POINTS = 1;
-const F_DOT = 4;
+const F_SOLID = 1; // tile flags (assets/tiles.txt): you cannot walk through it and can stand on it ...
+const F_ONEWAY = 2; // ... you can stand on its top edge only ...
+const F_DOT = 4; // ... a platform tile with a dot in it
 const CLEAR_BONUS = 100;
 export const SPAWN_FRAMES = 48;
 export const DIE_FRAMES = 80;
@@ -51,7 +81,7 @@ export const CLEAR_FRAMES = 60;
 export const TP_FRAMES = 32; // teleporting: 16 frames dissolving, 16 rebuilding him at the other teleporter
 const MAX_TP_STACK = 64; // (the game's flood fill; groups are at most 64 tiles, see MAX_TELEPORT_GROUP in build_assets.py)
 
-const JUMP_DY = [3, 3, 3, 3, 3, 2, 2, 2, 2, 1, 1, 1, 0];
+const JUMP_DY = [3, 3, 2, 3, 3, 3, 3, 3, 2, 2, 2, 2, 1, 1, 1, 0]; // 34 pixels: one tile higher than the old 26
 // Extra full-speed frames of a bounce to clear a surface k tiles up (index k): the smallest n with 17 + 3n >= 8k + 8.
 export const BOUNCE_N = [0, 0, 3, 5, 8, 11, 13, 16, 19, 21, 24, 27, 29, 32, 35];
 // The trampoline's rubber band: the amplitude on each step (2 frames) of the animation, 0 plain, 1..3 sag, 4 taut (see trampDraw).
@@ -72,7 +102,7 @@ const u8 = (v) => v & 0xff;
 export class Game {
   /**
    * @param level  {map: 1024 map bytes (end caps and dots included), spawn: [col,row], items (things to collect: items +
-   *               dots), pegs: [[x,y,min,max,dir]...]}
+   *               dots), pegs: [[x,y,min,max,dir]...], blades: [{c, r, off}...] the wedge frames playtest draws}
    * @param tables {T: name -> tile byte, flags: [256], canon: [256]}
    * @param opts   {lives}
    */
@@ -103,7 +133,14 @@ export class Game {
     this.ptr = -1;
     this.tt = [];
     for (let i = 0; i < 8; i++) this.tt.push({ ph: FREE, col: 0, row: 0, kind: 0, t: 0, orig: 0 });
-    this.pegs = lv.pegs.map(([x, y, min, max, dir]) => ({ x, y, min, max, dir, wait: PEG_WAIT }));
+    this.pegs = lv.pegs.map(([x, y, min, max, dir, kind]) => ({ x, y, min, max, dir, wait: PEG_WAIT, kind: kind || 0, lz: 0 }));
+    // sliding platforms: a wall until a jump falls across one, then the run steps one tile a frame
+    this.slides = (lv.slides || []).map((s) => ({ c: s.c, r: s.r, len: s.len, dir: s.dir, horiz: s.horiz ? 1 : 0, on: 0, linked: s.linked ? 1 : 0 }));
+    // buttons, what they set off, and the parts that fall (the link layer: model.mjs linkLayer)
+    this.buttons = (lv.buttons || []).map(([c, r, len, g]) => ({ c, r, len, g, down: 0 }));
+    this.links = lv.links || [];
+    this.gravs = (lv.gravs || []).map(([c, r, w, h]) => ({ c, r, w, h, on: 0 }));
+    this.slideX = 0;
     this.vx = 0;
     this.vfrac = 0;
     this.cfrac = 0;
@@ -118,7 +155,9 @@ export class Game {
     this.state = STATE.GROUND;
     this.jt = 0xff;
     this.bn = 0; // trampoline bounce: frames of full-speed rise still to go
-    this.jumped = 0; // 1 = this airborne phase began with a jump (a bounce keeps it): a trampoline only bounces then
+    this.jumped = 0; // 1 = this airborne phase began with a jump or a bounce
+    this.bk = 0; // bounce height (index into BOUNCE_N) locked for one trampoline row; 0 = none
+    this.brow = 0; // the tile row that lock belongs to
     this.tr = { t: 0, row: 0, l: 0, r: 0, c: 0 }; // the trampoline's rubber-band animation (t 0 = none), see trampStart
     this.hop = 0; // frames of forced sideways drift left (the hop out of an up chute)
     this.hdir = 0; // which way that drift goes (the way he faced when the ride ended): 2 = left, else right
@@ -132,11 +171,17 @@ export class Game {
     this.doorPhase = 0; // how much of it shows, 0..fadeSteps
     this.doorTick = 0;
     this.face = 0; // which way he looks: 0 at you (until he first moves), 1 right, 2 left
+    this.blades = lv.blades || []; // {c, r, off} off is half-seconds after the first blade
+    this.blF = 0;
+    this.blH = 0;
+    this.blS = 0; // tenths since the level started, so a delay does not borrow a cycle that never ran
+    this.bladeDraw();
     this.landT = 0; // frames of landing squash left
     this.lastSt = 0; // his state on the previous frame
     this.frame = FRAME.STAND;
     this.drawn = 0;
     this.dyi = 0;
+    this.fbase = 0; // py of the platform this jump or bounce left. The 7-tile limit is measured from here, not the apex
     this.tpT = 0; // teleporter: frames he has stood on one (0 = not charging)
     this.tpLock = 0; // 1 = he arrived on this one: step off it before it charges again
     this.tpK = 0; // the kind of the teleporter he stands on (TELEPORT or TELEPORT_ONCE) and the column and row of its tile
@@ -175,15 +220,21 @@ export class Game {
   /** [solid, tile] at pixel (tx,ty). */
   getSolid(tx, ty) {
     const t = this.getTile(tx, ty);
-    return [(this.flags[t] & 1) !== 0, t];
+    return [(this.flags[t] & F_SOLID) !== 0, t];
+  }
+
+  /** Is the tile at pixel (tx,ty) solid? (The hot paths only want this, not the pair.) */
+  isSolid(tx, ty) {
+    return (this.flags[this.getTile(tx, ty)] & F_SOLID) !== 0;
   }
 
   tileStandable(tx, ty) {
     let t = this.getTile(tx, ty);
     const f = this.flags[t];
-    if (f & 1) return true;
-    if (f & 2) return (u8(ty) & 7) === 0;
+    if (f & F_SOLID) return true;
+    if (f & F_ONEWAY) return (u8(ty) & 7) === 0;
     if (t !== this.T.LADDER) return false;
+    if (this.jumped) return false; // a jump passes over a ladder, even the top of one
     if ((u8(ty) & 7) !== 0) return false;
     return this.getTile(tx, u8(ty) - 1) !== this.T.LADDER;
   }
@@ -206,26 +257,27 @@ export class Game {
     return this.getTile(u8(this.px + 2), u8(this.py + SPR_H)) === this.T.LADDER;
   }
 
-  isChute(t) {
-    return t === this.T.SLIDE_R || t === this.T.SLIDE_L;
-  }
-
   /**
    * Chutes are vertical, one tile wide, neither solid nor a surface: he passes straight through them in the air. Only
-   * WALKING into one catches him: a chute at the middle of his body column (px+2) at his body rows (py+8, py+15), or
-   * directly under his feet (py+16: a chute that fills a gap in the floor). He is then locked in (STATE.RIDE).
-   * A DOWN chute only catches him from under his feet: at the body rows alone (it stands on the floor he walks on) it
-   * has nowhere to take him, and would only snap him back every frame (see chute_catch in main.s).
+   * WALKING into one catches him. A DOWN chute catches him from under his feet. At his body rows alone (it stands on
+   * the floor he walks on) it has nowhere to take him, so he walks through it. An UP chute does not grab him as he
+   * walks: it is a walk along the platform unless he is holding up while he is on the chute tile (his body rows, or
+   * the tile under his feet). He is then locked in (STATE.RIDE).
    */
   chuteCatch() {
     const tx = u8(this.px + 2);
-    let t = this.getTile(tx, u8(this.py + 8));
-    if (t !== this.T.SLIDE_L) {
-      t = this.getTile(tx, u8(this.py + 15));
+    const up = this.joy & JOY.UP;
+    let t = 0;
+    if (up) {
+      t = this.getTile(tx, u8(this.py + 8));
       if (t !== this.T.SLIDE_L) {
-        t = this.getTile(tx, u8(this.py + SPR_H));
-        if (!this.isChute(t)) return false;
+        t = this.getTile(tx, u8(this.py + 15));
+        if (t !== this.T.SLIDE_L) t = 0;
       }
+    }
+    if (!t) {
+      t = this.getTile(tx, u8(this.py + SPR_H));
+      if (t !== this.T.SLIDE_R && !(up && t === this.T.SLIDE_L)) return false;
     }
     this.rkind = t === this.T.SLIDE_R ? 0 : 1;
     this.px = u8(this.px + 2) & 0xfc; // snap to the tile column
@@ -237,10 +289,12 @@ export class Game {
     this.vfrac = 0;
     this.hop = 0;
     this.jumped = 0;
+    this.bk = 0;
+    this.dyi = 0;
     return true;
   }
 
-  /** One frame of the ride: down while a chute is under the feet, up while one is at the feet row; then released. */
+  /** One frame of the ride. Down, he cannot leave the column until the last tile; the fall after that starts at 0, so only a drop of more than 7 tiles past the end kills him. Up, he hops out once his feet clear the top tile. */
   upRide() {
     this.px = u8(this.px + 2) & 0xfc;
     const tx = this.px;
@@ -263,9 +317,10 @@ export class Game {
       this.hop = HOP_FRAMES;
     } else {
       this.jt = 0xff;
-      this.hop = 0;
+      this.hop = 0; // the drop starts here: more than 7 tiles after the chute still kills
     }
     this.state = STATE.AIR;
+    this.fbase = this.py;
     this.fall = 0;
     this.vx = 0;
     this.vfrac = 0;
@@ -430,15 +485,19 @@ export class Game {
   }
 
   modePlay(hjoy) {
+    this.bladeAnim();
     this.doorFade();
     this.joyprev = this.joy;
     this.joy = hjoy;
+    this.updateSlides(); // before he moves, so a platform he is about to land on can leave
     this.updatePlayer();
     if (this.mode !== MODE.PLAY) return;
     this.checkTiles();
     if (this.mode !== MODE.PLAY) return;
     this.armUnder();
     this.eatDots();
+    this.updateButtons();
+    this.updateGravity();
     this.updateTimed();
     this.trampAnim();
     this.updatePegs();
@@ -464,6 +523,7 @@ export class Game {
   }
 
   modeDying() {
+    this.tickLasers(false); // a bolt already in flight finishes its fifth of a second
     this.incMtimer();
     this.frame = FRAME.DIE_A + ((this.mtimer >> 2) & 1); // he pops in place: the two pop frames, and he stays where he was
     if (this.mtimer >= DIE_FRAMES) this.deathDone();
@@ -501,8 +561,8 @@ export class Game {
   }
 
   chooseFrame() {
-    if (this.state === STATE.RIDE) {
-      // locked in a chute he does not turn, whatever the joystick says
+    if (this.state === STATE.RIDE || this.dyi) {
+      // a chute, or a jump that has not landed: the stick does not turn him
     } else if (this.joy & JOY.RIGHT) this.face = 1;
     else if (this.joy & JOY.LEFT) this.face = 2;
     if (this.lastSt === STATE.AIR && this.state === STATE.GROUND) this.landT = LAND_FRAMES; // landing: squash
@@ -533,8 +593,11 @@ export class Game {
     if (this.chuteCatch()) return; // walked into a chute: it carries him
     if (!this.groundBelow()) {
       this.state = STATE.AIR; // walked off an edge
-      this.jumped = 0; // (walking or being pushed off: a trampoline is only a floor)
+      this.jumped = 0; // walked or was pushed off: not a jump (a trampoline still bounces on the landing)
+      this.bk = 0;
+      this.dyi = 0;
       this.fall = 0;
+      this.fbase = this.py; // the ledge he left: the drop is measured from here
       this.vx = 0;
       this.vfrac = 0;
       this.hop = 0;
@@ -549,6 +612,11 @@ export class Game {
       this.vx = 0;
       this.vfrac = 0;
       this.hop = 0;
+      // Every jump is committed: the direction held now, or straight up. No steering until he lands.
+      this.dyi = joy & JOY.RIGHT ? 1 : joy & JOY.LEFT ? 2 : 3;
+      if (this.dyi < 3) this.face = this.dyi;
+      this.fbase = this.py; // the platform he jumped from: the 7 tiles start here, not at the apex
+      this.slideX = this.px; // a platform he jumps off does not slide away under him
       this.jumped = 1;
       this.state = STATE.AIR;
       return this.doHoriz();
@@ -569,10 +637,11 @@ export class Game {
     this.hop = 0;
     this.bn = 0;
     this.jumped = 0;
+    this.bk = 0;
   }
 
   upAir() {
-    if (this.joy & JOY.UP && this.ladderOverlap()) return this.startClimb();
+    if (!this.jumped && !this.dyi && this.joy & JOY.UP && this.ladderOverlap()) return this.startClimb();
     if (this.hop) {
       this.hop--; // the hop out of an up chute: drift the way he faces, joystick ignored
       if (this.hdir === 2) this.moveLeft();
@@ -604,34 +673,72 @@ export class Game {
   }
 
   /**
-   * Landing on a trampoline (the tile under the middle of his feet, else under either foot, like belts): if there is
-   * anything he could land on in his column above it, he is thrown straight up and falls onto it. Looking up from the
-   * trampoline tile by tile (BOUNCE_ROWS at most, never above BOUNCE_TOP), the first row where the middle (px+2) or either
-   * foot column (px, px+3) has a surface (tileStandable) is the target, k tiles up. The bounce is the end of an ordinary
-   * jump (BOUNCE_JT) after BOUNCE_N[k] frames of 3 pixels: it rises 17 + 3*BOUNCE_N[k] >= 8k + 8 pixels, so his feet clear the
-   * target's top by a tile (8 to 10 pixels) and he lands on it on the way down. Nothing in range: an ordinary landing.
-   * True if he bounced.
+   * Landing on a trampoline (any fall, jumped or not; the tile under the middle of his feet, else under either foot, like
+   * belts). Looking up row by row (BOUNCE_ROWS at most, never above BOUNCE_TOP), the probes are the middle (px+2) and
+   * either foot (px, px+3). The target is the nearest surface at least 2 tiles up in those columns: a one-tile stub does
+   * not hide the platform above it. If his own columns have no such landing, the same search runs BOUNCE_NEAR tiles to
+   * either side. Only when nothing that tall is in reach does a one-tile surface count. The bounce rises
+   * 17 + 3*BOUNCE_N[k] >= 8k + 8 pixels. Nothing in range: he still bounces, 26 pixels (BOUNCE_OPEN), and every
+   * landing on the mat bounces again until he lands somewhere else. The height is chosen once for that trampoline
+   * row and stays there while he steers along it: a platform to either side does not make it taller or shorter.
+   * A trampoline on another row chooses again. Walking across it never comes through here.
+   * 2 if he bounced, 0 if it is not a trampoline.
    */
   tryBounce() {
     const feet = u8(this.py + SPR_H);
-    const hit = PROBE_DX.find((dx) => this.getTile(u8(this.px + dx), feet) === this.T.TRAMPOLINE);
-    if (hit === undefined) return false;
-    const landCol = u8(this.px + hit) >> 2;
-    const landRow = feet >> 3;
-    let y = feet & 0xf8;
-    for (let k = 1; k <= BOUNCE_ROWS; k++) {
-      y = u8(y - 8);
-      if (y < BOUNCE_TOP) return false;
-      if (PROBE_DX.some((dx) => this.tileStandable(u8(this.px + dx), y))) {
-        this.bn = BOUNCE_N[k];
-        this.jt = BOUNCE_JT;
-        this.fall = 0;
-        this.trampStart(landCol, landRow);
-        this.events.push('bounce');
-        return true;
-      }
+    let hit = PROBE_DX.find((dx) => this.getTile(u8(this.px + dx), feet) === this.T.TRAMPOLINE);
+    let landY = feet;
+    if (hit === undefined) {
+      // a pad sitting on the mat: his feet are on it, the trampoline is the tile below, and the pad is not the target
+      const below = u8(feet + 8);
+      hit = PROBE_DX.find((dx) => this.getTile(u8(this.px + dx), below) === this.T.TRAMPOLINE);
+      if (hit === undefined) return 0;
+      landY = below;
     }
-    return false;
+    const landCol = u8(this.px + hit) >> 2;
+    const landRow = landY >> 3;
+    const launch = (k) => {
+      this.bk = k;
+      this.brow = landRow;
+      this.bn = BOUNCE_N[k];
+      this.jt = BOUNCE_JT;
+      this.fall = 0;
+      this.jumped = 1; // a bounce counts as a jump, so the next trampoline bounces too
+      this.fbase = this.py; // the mat he bounced from: the next 7 tiles start here, not at the apex
+      this.slideX = this.px;
+      const remembered = this.dyi & 0x7f;
+      if (remembered === 1 || remembered === 2) this.dyi = remembered; // keep the jump's direction: the other way does not turn him around
+      else {
+        this.dyi = 0; // a straight jump, or a fall: the stick still works, so he can leave the mat
+        this.vfrac = 0;
+      }
+      this.trampStart(landCol, landRow);
+      this.events.push('bounce');
+      return 2;
+    };
+    if (this.bk && this.brow === landRow) return launch(this.bk); // same row: keep the height he left with
+    const own = PROBE_DX.map((dx) => u8(this.px + dx));
+    const side = [];
+    for (let d = 1; d <= BOUNCE_NEAR; d++) {
+      const left = this.px - 4 * d;
+      if (left >= 0) side.push(left);
+      const right = this.px + 3 + 4 * d;
+      if (right < 160) side.push(right);
+    }
+    let nearest = 0;
+    let real = 0;
+    let sideReal = 0;
+    let y = feet & 0xf8;
+    for (let k = 1; k <= BOUNCE_ROWS && !real; k++) {
+      y = u8(y - 8);
+      if (y < BOUNCE_TOP) break;
+      const hitOwn = own.some((x) => this.tileStandable(x, y));
+      if (hitOwn && !nearest) nearest = k;
+      if (hitOwn && k >= 2) real = k;
+      else if (!sideReal && k >= 2 && side.some((x) => this.tileStandable(x, y))) sideReal = k;
+    }
+    const k = real || sideReal || nearest || BOUNCE_OPEN;
+    return launch(k);
   }
 
   /**
@@ -697,28 +804,44 @@ export class Game {
   feetClear() {
     if (this.py >= 176) return true;
     const ty = u8(this.py + 15);
-    return !this.getSolid(this.px, ty)[0] && !this.getSolid(u8(this.px + 3), ty)[0];
+    return !this.isSolid(this.px, ty) && !this.isSolid(u8(this.px + 3), ty);
   }
 
   /** Falling: lands on the first surface under the feet, but never inside a solid (he keeps falling until clear). */
   airFall() {
     // Slower than rising, so he floats down: 1 pixel a frame for the first FALL_SLOW pixels fallen, then the pattern 1, 1, 2
-    // (fall bit 1 clear = 2) up to FALL_FAST, then 2. (`fall` counts pixels, so the lethal distance is unchanged.)
+    // (fall bit 1 clear = 2) up to FALL_FAST, then 2. (`fall` counts pixels; more than 7 tiles kills, unless he lands on a trampoline.)
     const f = this.fall;
     const speed = f >= FALL_FAST ? 2 : f < FALL_SLOW ? 1 : f & 2 ? 1 : 2;
     for (let i = 0; i < speed; i++) {
       if (this.groundBelow() && this.feetClear()) {
-        if (this.jumped && this.tryBounce()) return; // a trampoline catches him (if he jumped), however far he fell
-        if (this.fall > MAX_FALL) return this.die();
+        const caught = this.tryBounce(); // a trampoline bounces him, however far he fell and whether or not he jumped
+        if (caught === 2) return; // nothing above bounces too: he keeps going until he lands somewhere else
+        // a jump: the 7 tiles start at the platform he left, not at the apex. A walk-off, or the drop after a chute, uses `fall`.
+        const drop = this.jumped ? u8(this.py - this.fbase) : this.fall;
+        const below = this.jumped && this.py < this.fbase;
+        if (!below && drop > MAX_FALL && !this.throughBlades(drop)) return this.die();
         this.state = STATE.GROUND;
         this.fall = 0;
         this.jumped = 0;
+        this.bk = 0; // left the mat: the next bounce chooses its height again
+        this.dyi = 0;
+        this.vfrac = 0; // the sideways jump's step counter
         return;
       }
       this.py = u8(this.py + 1);
       if (this.py >= 240) return this.die(); // fallen out of sight (the death animation's own fall stops at 200)
       this.fall = u8(this.fall + 1);
     }
+  }
+
+  /** He fell `drop` pixels and is down: did he fall through a blade hazard on the way (one in his column, in a row
+   *  between where he started and where his feet are now)? Then the landing is safe, from any height. */
+  throughBlades(drop) {
+    const first = (u8(this.py - drop) + 15) >> 3;
+    const last = (this.py + 15) >> 3;
+    const col = (this.px + 2) >> 2;
+    return this.blades.some((b) => b.r >= first && b.r <= last && col >= b.c && col < b.c + BLADE_W);
   }
 
   upClimb() {
@@ -728,7 +851,7 @@ export class Game {
       return this.doHoriz();
     }
     if (joy & JOY.UP) {
-      if (this.getSolid(this.px, u8(this.py - 1))[0]) return; // ceiling
+      if (this.isSolid(this.px, u8(this.py - 1))) return; // ceiling
       if (this.getTile(this.px, u8(this.py + 15)) === this.T.LADDER) {
         this.py = u8(this.py - 1);
         this.anim = u8(this.anim + 1);
@@ -739,7 +862,7 @@ export class Game {
       return;
     }
     if (joy & JOY.DOWN) {
-      if (!this.getSolid(this.px, u8(this.py + SPR_H))[0]) {
+      if (!this.isSolid(this.px, u8(this.py + SPR_H))) {
         this.py = u8(this.py + 1);
         this.anim = u8(this.anim + 1);
         this.moved = u8(this.moved + 1);
@@ -750,6 +873,15 @@ export class Game {
   }
 
   doHoriz() {
+    const dir = this.dyi & 0x7f;
+    if (dir === 1 || dir === 2) {
+      // 13 pixels across 20 frames, one hold at a time, so the arc stays smooth (vfrac is 0 at takeoff)
+      this.vfrac = u8(this.vfrac + 13);
+      if (this.vfrac < 20) return;
+      this.vfrac = u8(this.vfrac - 20);
+      return dir === 1 ? this.moveRight() : this.moveLeft();
+    }
+    if (this.dyi) return; // a straight jump stays straight
     if (this.joy & JOY.RIGHT) this.moveRight();
     else if (this.joy & JOY.LEFT) this.moveLeft();
   }
@@ -762,7 +894,7 @@ export class Game {
     const cx = u8(tx - dir);
     for (const dy of [0, 8, 15]) {
       const y = u8(this.py + dy);
-      if (this.getSolid(tx, y)[0] && !this.getSolid(cx, y)[0]) return;
+      if (this.isSolid(tx, y) && !this.isSolid(cx, y)) return;
     }
     this.px = u8(this.px + dir);
     this.anim = u8(this.anim + 1);
@@ -779,18 +911,20 @@ export class Game {
     this.moveInto(u8(this.px - 1), -1);
   }
 
-  pushRight() {
+  /** A shove (belt, peg) moves him like a step but does not count as walking: no leg wobble. */
+  shove(step) {
     const [m, a] = [this.moved, this.anim];
-    this.moveRight();
+    step.call(this);
     this.moved = m;
     this.anim = a;
   }
 
+  pushRight() {
+    this.shove(this.moveRight);
+  }
+
   pushLeft() {
-    const [m, a] = [this.moved, this.anim];
-    this.moveLeft();
-    this.moved = m;
-    this.anim = a;
+    this.shove(this.moveLeft);
   }
 
   /** Belts carry the player. Sets `under`. */
@@ -923,10 +1057,35 @@ export class Game {
         return this.levelClear(); // any of the door's six tiles, once it is there
       }
     }
+    for (const dy of [8, 15]) {
+      const by = u8(this.py + dy);
+      if (this.getTile(this.px, by) === this.T.BLADE) return this.die();
+      if (this.getTile(u8(this.px + 3), by) === this.T.BLADE) return this.die();
+    }
     const ty = u8(this.py + 15);
     if ((ty & 7) < SPIKE_TOP) return; // only the part of a spike tile from its tips down hurts
     if (this.getTile(this.px, ty) === this.T.SPIKE) return this.die();
     if (this.getTile(u8(this.px + 3), ty) === this.T.SPIKE) return this.die();
+  }
+
+  /** Advance the tenth-of-a-second clock and redraw every blade. */
+  bladeAnim() {
+    if (!this.blades.length) return;
+    this.blF = u8(this.blF + 1);
+    if (this.blF >= (this.fps / 10) | 0) {
+      this.blF = 0;
+      this.blH = (this.blH + 1) % BLADE_PIC.length;
+      if (this.blS < 36) this.blS++;
+    }
+    this.bladeDraw();
+  }
+
+  bladeDraw() {
+    if (!this.T.BLADE) return;
+    for (const b of this.blades) {
+      const pic = BLADE_PIC[bladeFrame(this.blH, b.off, this.blS)];
+      for (let i = 0; i < BLADE_W; i++) this.map[b.r * COLS + b.c + i] = pic[i] ? this.T[pic[i]] : 0;
+    }
   }
 
   pickup() {
@@ -1094,21 +1253,244 @@ export class Game {
     }
   }
 
+  // ---- sliding platforms ---------------------------------------------------------------------
+  // A run of wall tiles. It stays put while he walks on it or jumps off it. When a jump is on the way down,
+  // within two tiles above it and about to cross it, the whole run steps one tile a frame in its direction
+  // until the next cell is taken or the screen edge stops it. The fall that follows uses the ordinary rule.
+  updateSlides() {
+    for (const s of this.slides) {
+      if (!s.on && !s.linked && this.slideTrip(s)) s.on = 1; // a slide a button controls ignores a jump
+      if (s.on) this.slideStep(s);
+    }
+  }
+
+  slideTrip(s) {
+    if (this.state !== STATE.AIR || !this.jumped || this.jt !== 0xff) return false;
+    const top = s.r * 8;
+    const feet = this.py + SPR_H;
+    if (feet >= top || top - feet > 16) return false;
+    const x0 = s.c * 4;
+    const x1 = x0 + (s.horiz ? s.len * 4 : 4);
+    if (this.slideX >= x0 && this.slideX < x1) return false; // he left from this platform
+    const dir = this.dyi & 0x7f;
+    let xL = this.px;
+    let xR = this.px + 3;
+    if (dir === 1) xR += 4; // the tile he is about to reach
+    else if (dir === 2) xL = Math.max(0, xL - 4);
+    return xR >= x0 && xL < x1;
+  }
+
+  /** One tile in s.dir. horiz runs shift along the row for left/right and bodily up or down; a column does the opposite.
+   *  Caps and any dots still on the run move with it. A dot that has been eaten stays plain brick. */
+  slideStep(s) {
+    const at = (c, r) => this.map[r * COLS + c];
+    const put = (c, r, b) => { this.map[r * COLS + c] = b; };
+    const cells = [];
+    for (let i = 0; i < s.len; i++) cells.push(s.horiz ? [s.c + i, s.r] : [s.c, s.r + i]);
+    const along = s.horiz ? s.dir < 2 : s.dir >= 2;
+    const dc = s.dir === 0 ? 1 : s.dir === 1 ? -1 : 0;
+    const dr = s.dir === 2 ? 1 : s.dir === 3 ? -1 : 0;
+    if (along) {
+      const [c, r] = s.dir === 0 ? [s.c + s.len, s.r] : s.dir === 1 ? [s.c - 1, s.r] : s.dir === 2 ? [s.c, s.r + s.len] : [s.c, s.r - 1];
+      if (c < 0 || c >= COLS || r < 1 || r >= ROWS || at(c, r) !== 0) return;
+    } else {
+      for (const [c, r] of cells) {
+        const nc = c + dc;
+        const nr = r + dr;
+        if (nc < 0 || nc >= COLS || nr < 1 || nr >= ROWS || at(nc, nr) !== 0) return;
+      }
+    }
+    const bytes = cells.map(([c, r]) => this.slideBare(at(c, r)));
+    for (const [c, r] of cells) put(c, r, 0);
+    cells.forEach(([c, r], i) => put(c + dc, r + dr, bytes[i]));
+    s.c += dc;
+    s.r += dr;
+    this.slideCaps(s);
+  }
+
+  /** A cap becomes plain brick. A dot that is still there stays a dot, and so does plain brick where one was eaten. */
+  slideBare(b) {
+    return this.flags[b] & F_DOT ? b : this.T.BRICK;
+  }
+
+  /** Put end caps back on the run's plain brick. Dots are left where they are. */
+  slideCaps(s) {
+    const at = (c, r) => (c < 0 || c >= COLS || r < 0 || r >= ROWS) ? 0 : this.map[r * COLS + c];
+    const brickish = (b) => b !== 0 && this.canon[b] === this.T.BRICK;
+    const T = this.T;
+    for (let i = 0; i < s.len; i++) {
+      const c = s.horiz ? s.c + i : s.c;
+      const r = s.horiz ? s.r : s.r + i;
+      const b = at(c, r);
+      if (b !== T.BRICK) continue;
+      const left = c === 0 || !brickish(at(c - 1, r));
+      const right = c === COLS - 1 || !brickish(at(c + 1, r));
+      const cap = left && right ? T.BRICK_LR : left ? T.BRICK_L : right ? T.BRICK_R : 0;
+      if (cap) this.map[r * COLS + c] = cap;
+    }
+  }
+
+  // ---- buttons and falling parts -------------------------------------------------------------
+  // A button is a run of BUTTON tiles. It is down while he stands on it (on the ground, feet in its row) or a falling part
+  // rests on it, and the frame it goes down it sets off everything linked to its group, once. It comes back up when
+  // neither is true; standing on it again sets everything off again. A part that fell onto it keeps it down for good.
+  updateButtons() {
+    const T = this.T;
+    for (const b of this.buttons) {
+      let down = this.gravs.some((g) => g.r + g.h === b.r && g.c < b.c + b.len && g.c + g.w > b.c);
+      if (!down && this.state === STATE.GROUND && ((this.py + SPR_H) >> 3) === b.r) {
+        const c0 = this.px >> 2;
+        const c1 = u8(this.px + 3) >> 2;
+        down = c0 < b.c + b.len && c1 >= b.c;
+      }
+      if (down === !!b.down) continue;
+      b.down = down ? 1 : 0;
+      for (let i = 0; i < b.len; i++) this.map[b.r * COLS + b.c + i] = down ? T.BUTTON_DOWN : T.BUTTON;
+      if (down) {
+        this.events.push('button');
+        this.fire(b.g);
+      }
+    }
+  }
+
+  /** Set off everything linked to group g: bomb and vanishing blocks start their fuse, a slide moves, a part falls. */
+  fire(g) {
+    for (const [type, grp, a, b, c] of this.links) {
+      if (grp !== g) continue;
+      if (type === LINK_ARM) for (let i = 0; i < c; i++) this.armAt((a + i) << 2, b << 3);
+      else if (type === LINK_SLIDE) this.slides[a].on = 1;
+      else this.gravs[a].on = 1;
+    }
+  }
+
+  /**
+   * A released part falls a row a frame as one piece (the rectangle of tiles it is drawn as) until something is under it,
+   * and kills him if it comes down on him. Anything not empty stops it: a tile, an item, the bottom row's edge.
+   */
+  updateGravity() {
+    for (const g of this.gravs) {
+      if (!g.on) continue;
+      const below = g.r + g.h;
+      let free = below < ROWS;
+      for (let c = g.c; free && c < g.c + g.w; c++) if (this.map[below * COLS + c] !== 0) free = false;
+      if (!free) {
+        g.on = 0;
+        continue;
+      }
+      for (let r = below - 1; r >= g.r; r--) for (let c = g.c; c < g.c + g.w; c++) this.map[(r + 1) * COLS + c] = this.map[r * COLS + c];
+      for (let c = g.c; c < g.c + g.w; c++) this.map[g.r * COLS + c] = 0;
+      g.r++;
+      const x0 = g.c << 2;
+      const y0 = g.r << 3;
+      if (u8(this.px + 3) >= x0 && this.px < x0 + (g.w << 2) && u8(this.py + 15) >= y0 && this.py < y0 + (g.h << 3)) this.die();
+    }
+  }
+
   // ---- pegs ----------------------------------------------------------------------------------
   updatePegs() {
     if (this.pegs.length === 0) return;
     this.gtick = u8(this.gtick + 1);
     for (const p of this.pegs) {
-      if (p.wait !== 0) p.wait--;
-      else if ((this.gtick & 1) === 0) {
-        p.x = u8(p.x + p.dir);
-        if (p.x === p.max || p.x === p.min) {
-          p.wait = PEG_WAIT; // at the end of the block: rest, then turn round
-          this.pegPush(p); // (first one last push the way it was going: whoever is ahead of it is carried off the end)
-          p.dir ^= 0xfe;
+      if (p.wait !== 0) {
+        p.wait = u8(p.wait - 1);
+        // bit 7 marks the rest at the end of a run. It keeps the facing it arrived with until this rest ends,
+        // then turns (and its picture flips) before the next step.
+        if ((p.wait & 0x7f) === 0 && p.wait !== 0) {
+          p.wait = 0;
+          if (this.pegBlocked(p)) p.dir = u8(p.dir ^ 0xfe); // (the platform may have grown past that end during the rest)
+        }
+      } else if ((this.gtick & 1) === 0) {
+        const stuck = this.pegBlocked(p); // a platform that has shrunk under it since the last step
+        if (!stuck) p.x = u8(p.x + p.dir);
+        if (stuck || this.pegBlocked(p)) {
+          p.wait = PEG_WAIT | 0x80; // rest, still facing this way
+          this.pegPush(p); // one last push the way it was going, so whoever is ahead of it is carried off the end
         }
       }
       this.pegPush(p);
+    }
+    this.tickLasers(true);
+  }
+
+  /**
+   * A peg walks the platform as it is now, not as it was when the level began: a block that explodes or vanishes, or a
+   * sliding platform that moves away, shortens the patrol, and one that slides up to it lengthens it. On every tile
+   * boundary it looks at the column ahead: that column ends the run if it has a solid in the peg's own row (a wall) or
+   * nothing it could stand on under it (empty space, an item, the exit door, a bomb's flash). The floor is any tile you
+   * can put in a map except an item and the door: solid, one-way, a ladder, a spike, a chute or a blade. The screen
+   * edge ends it too. (min and max in the level data say where it starts and where the editor draws the patrol.)
+   */
+  pegBlocked(p) {
+    if (p.x & 3) return false; // between two columns: it has already decided to cross
+    const c = (p.x >> 2) + (p.dir & 0x80 ? -1 : 1);
+    if (c < 0 || c >= COLS) return true;
+    const r = p.y >> 3;
+    if (this.flags[this.map[r * COLS + c]] & F_SOLID) return true;
+    const b = this.map[(r + 1) * COLS + c];
+    if (this.flags[b] & (F_SOLID | F_ONEWAY)) return false;
+    const t = this.canon[b];
+    const T = this.T;
+    return t !== T.LADDER && t !== T.SPIKE && t !== T.SLIDE_R && t !== T.SLIDE_L && t !== T.BLADE;
+  }
+
+  /**
+   * A laser peg (kind 1) moves like a towel. While it is moving toward the player and his body crosses any of the
+   * peg's eight lines, a bolt leaves the third row of the sprite and runs until a playfield tile. It lasts a fifth
+   * of a second and does not fire again until he leaves that line or the peg stops coming at him. Sharing a pixel
+   * with the bolt kills him.
+   */
+  tickLasers(arm) {
+    this.clearLasers();
+    const burst = (this.fps / 5) | 0;
+    for (const p of this.pegs) {
+      if (p.kind !== 1) continue;
+      if (!this.laserAligned(p)) {
+        p.lz = 0;
+        continue;
+      }
+      let left = p.lz & 0x7f;
+      if (!left) {
+        if (p.lz & 0x80 || !arm) continue;
+        left = burst;
+      }
+      this.paintLaser(p);
+      left -= 1;
+      p.lz = left === 0 ? 0x80 : left | 0x80;
+    }
+  }
+
+  clearLasers() {
+    for (const p of this.pegs) {
+      if (p.kind !== 1) continue;
+      const row = p.y >> 3;
+      for (let c = 0; c < COLS; c++) {
+        const i = row * COLS + c;
+        if (this.map[i] === LASER_BYTE) this.map[i] = 0;
+      }
+    }
+  }
+
+  /** Moving (not resting at an end), toward the player, and his 16 lines cross the peg's 8. */
+  laserAligned(p) {
+    if (p.wait) return false;
+    if (u8(this.py + 15) < p.y || u8(p.y + 7) < this.py) return false;
+    if (p.dir & 0x80) return p.x >= this.px;
+    return this.px >= p.x;
+  }
+
+  paintLaser(p) {
+    const row = p.y >> 3;
+    let col = p.x >> 2;
+    const step = p.dir & 0x80 ? -1 : 1;
+    const beam = u8(p.y + 2);
+    const hitY = beam >= this.py && u8(this.py + 15) >= beam;
+    while (col >= 0 && col < COLS) {
+      const i = row * COLS + col;
+      if (this.map[i] !== 0) break;
+      this.map[i] = LASER_BYTE;
+      const x0 = col << 2;
+      if (hitY && u8(this.px + 3) >= x0 && u8(x0 + 3) >= this.px) this.die();
+      col += step;
     }
   }
 

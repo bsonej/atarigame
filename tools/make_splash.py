@@ -219,7 +219,7 @@ def convert(source: Path, top: int, pixel_aspect: float) -> list[list[int]]:
     try:
         from PIL import Image
     except ImportError:
-        raise SystemExit("make_splash: converting a picture needs Pillow (pip install pillow); --show does not")
+        raise SystemExit("make_splash: converting a picture needs Pillow (pip install pillow); --show does not") from None
     img = Image.open(source).convert("RGB")
     sw = img.width
     sh = round(sw * H / (W * pixel_aspect))  # source rows that map onto the H lines

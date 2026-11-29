@@ -362,21 +362,21 @@ class Components(unittest.TestCase):
             18: "." * 11 + "p" + "." * 28,
         })
         # block columns 10-17; the marker at column 11 is nearer the left end, so it starts there going right
-        self.assertIn("level1_pegs:\n        .byte 1,40,144,40,68,1", text)
+        self.assertIn("level1_pegs:\n        .byte 1,40,144,40,68,1,0", text)
 
     def test_a_peg_nearer_the_right_end_starts_there_and_goes_left(self) -> None:
         text = self.peg_level({
             19: "." * 10 + "#" * 8 + "." * 22,
             18: "." * 16 + "p" + "." * 23,
         })
-        self.assertIn("level1_pegs:\n        .byte 1,68,144,40,68,255", text)
+        self.assertIn("level1_pegs:\n        .byte 1,68,144,40,68,255,0", text)
 
     def test_a_platform_ends_where_something_stands_on_it(self) -> None:
         text = self.peg_level({
             19: "." * 10 + "#" * 8 + "." * 22,
             18: "." * 14 + "#" + "." * 2 + "p" + "." * 22,
         })
-        self.assertIn(".byte 1,68,144,60,68,255", text)  # columns 15-17 only (pixels 60-68)
+        self.assertIn(".byte 1,68,144,60,68,255,0", text)  # columns 15-17 only (pixels 60-68)
 
     def test_a_peg_sweeps_the_whole_platform_whatever_its_tiles_are(self) -> None:
         # brick, belt, spike, step, one-way platform, ladder, brick: columns 10-16 are one platform
@@ -387,14 +387,21 @@ class Components(unittest.TestCase):
         rows[18] = "." * 11 + "p" + "." * 28
         self.p.write("assets/levels/level1.txt", level(rows))
         text = self.p.build().joinpath("levels.inc").read_text()
-        self.assertIn("level1_pegs:\n        .byte 1,40,144,40,64,1", text)
+        self.assertIn("level1_pegs:\n        .byte 1,40,144,40,64,1,0", text)
         # a solid thing in the peg's own row (a wall) ends the run; a ladder, step or spike standing on it does not
         rows[18] = "." * 11 + "p" + "." * 2 + "#" + "." * 25
         self.p.write("assets/levels/level1.txt", level(rows))
-        self.assertIn(".byte 1,40,144,40,52,1", self.p.build().joinpath("levels.inc").read_text())
+        self.assertIn(".byte 1,40,144,40,52,1,0", self.p.build().joinpath("levels.inc").read_text())
         rows[18] = "." * 11 + "p" + "." * 2 + "S^H" + "." * 23
         self.p.write("assets/levels/level1.txt", level(rows))
-        self.assertIn(".byte 1,40,144,40,64,1", self.p.build().joinpath("levels.inc").read_text())
+        self.assertIn(".byte 1,40,144,40,64,1,0", self.p.build().joinpath("levels.inc").read_text())
+
+    def test_a_laser_peg_is_the_same_patrol_with_kind_1(self) -> None:
+        text = self.peg_level({
+            19: "." * 10 + "#" * 8 + "." * 22,
+            18: "." * 11 + "q" + "." * 28,
+        })
+        self.assertIn("level1_pegs:\n        .byte 1,40,144,40,68,1,1", text)
 
     def test_levels_without_pegs_have_an_empty_peg_list(self) -> None:
         self.tiles()
@@ -527,7 +534,7 @@ class EndCaps(unittest.TestCase):
         rows[19] = "." * 10 + "#" * 8 + "." * 22
         rows[18] = "." * 11 + "p" + "." * 28
         self.p.write("assets/levels/level1.txt", level(rows))
-        self.assertIn("level1_pegs:\n        .byte 1,40,144,40,68,1", self.p.build().joinpath("levels.inc").read_text())
+        self.assertIn("level1_pegs:\n        .byte 1,40,144,40,68,1,0", self.p.build().joinpath("levels.inc").read_text())
 
 
 class DotsAndDoors(unittest.TestCase):
@@ -1032,6 +1039,72 @@ class Teleports(unittest.TestCase):
                            door=ba.door_bytes(tiles), twins=ba.twin_families(tiles), teleport=tuple(tele) if tele else None)
 
 
+class Buttons(unittest.TestCase):
+    """The link layer: a second grid after ``links:`` that says what each button sets off and which parts fall."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.tiles = ba.parse_tiles(ROOT / "assets" / "tiles.txt")
+        cls.chars = {t["char"]: t["byte"] for t in cls.tiles if t["char"]}
+
+    def compile(self, map_edits: dict[tuple[int, int], str], link_edits: dict[tuple[int, int], str]) -> dict:
+        rows = [list("." * 40) for _ in range(24)]
+        rows[23] = list("#" * 40)
+        rows[22][2] = "@"
+        rows[1][38] = "*"
+        rows[22][37] = "D"
+        for (c0, r), text in map_edits.items():
+            for i, ch in enumerate(text):
+                rows[r][c0 + i] = ch
+        layer = [list("." * 40) for _ in range(24)]
+        for (c0, r), text in link_edits.items():
+            for i, ch in enumerate(text):
+                layer[r][c0 + i] = ch
+        lines = ["".join(r) for r in rows] + ["links:"] + ["".join(r) for r in layer]
+        tele = ba.teleport_bytes(self.tiles)
+        return ba.parse_level(Path("level9.txt"), self.chars, {t["byte"] for t in self.tiles if t["solid"]}, ba.cap_families(self.tiles),
+                              text="\n".join(lines) + "\n", dots=ba.dot_families(self.tiles), door=ba.door_bytes(self.tiles),
+                              twins=ba.twin_families(self.tiles), teleport=tuple(tele) if tele else None)
+
+    def test_the_button_tile_and_its_pressed_frame_exist(self) -> None:
+        by_name = {t["name"]: t for t in self.tiles}
+        self.assertEqual(by_name["BUTTON"]["char"], "_")
+        self.assertTrue(by_name["BUTTON"]["solid"])
+        self.assertFalse(by_name["BUTTON_DOWN"]["char"])  # a frame: drawn by the game, never placed
+
+    def test_buttons_links_and_falling_parts_compile_like_the_editor_does(self) -> None:
+        lv = self.compile({(10, 23 - 13): "___", (15, 20): "XX", (17, 20): "v", (10, 5): "rrr", (8, 30 - 22): "WW", (8, 9): "WW"},
+                          {(10, 10): "222", (15, 20): "11", (17, 20): "1", (10, 5): "2.2", (8, 8): "CC", (8, 9): "CC"})
+        self.assertEqual(lv["buttons"], [(10, 10, 3, 1)])
+        self.assertEqual(lv["gravs"], [(8, 8, 2, 2)])
+        self.assertEqual(lv["links"], [(0, 0, 15, 20, 3), (1, 1, 0, 0, 0), (2, 2, 0, 0, 0)])  # the same numbers web/model.mjs gives (tests/js/links.test.mjs)
+        kinds = sorted(l[0] for l in lv["links"])
+        self.assertEqual(kinds.count(ba.LINK_ARM), 1)  # the bombs and the vanishing block touch: one run
+        self.assertEqual(kinds.count(ba.LINK_SLIDE), 1)
+        self.assertEqual(kinds.count(ba.LINK_FALL), 1)
+        self.assertTrue(lv["linked"])  # the slide is a button's now: a jump no longer moves it
+
+    def test_a_level_without_links_has_none(self) -> None:
+        lv = self.compile({}, {})
+        self.assertEqual((lv["buttons"], lv["links"], lv["gravs"]), ([], [], []))
+
+    def test_what_cannot_work_is_refused(self) -> None:
+        for map_edits, link_edits, what in (
+            ({(10, 10): "W"}, {(10, 10): "1"}, "not on a button"),
+            ({(10, 10): "WWW", (11, 11): "W"}, {(10, 10): "AAA", (11, 11): "A"}, "rectangle"),
+            ({(10, 10): "X"}, {(10, 10): "A"}, "cannot fall"),
+        ):
+            with self.subTest(what), self.assertRaises(ba.AssetError) as cm:
+                self.compile(map_edits, link_edits)
+            self.assertIn(what, str(cm.exception))
+
+    def test_the_text_splits_into_map_and_layer(self) -> None:
+        rows = ["." * 40] * 24 + ["links:"] + ["." * 40] * 24
+        game_map, layer = ba.split_links(rows)
+        self.assertEqual((len(game_map), len(layer)), (24, 24))
+        self.assertEqual(ba.split_links(["." * 40] * 24), (["." * 40] * 24, None))
+
+
 class RealAssets(unittest.TestCase):
     def test_project_assets_convert(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1053,9 +1126,10 @@ class RealAssets(unittest.TestCase):
         tiles = ba.parse_tiles(ROOT / "assets" / "tiles.txt")
         caps = ba.cap_families(tiles)
         by_char = {t["char"]: t for t in tiles if t["char"]}
-        for ch in "#=~oXvT}>)]{<([":
+        for ch in "#=~oXT}>)]{<([":
             with self.subTest(ch):
                 self.assertEqual(set(caps[by_char[ch]["byte"]]), {"L", "R", "LR"}, f"{by_char[ch]['name']} needs both ends")
+        self.assertNotIn(by_char["v"]["byte"], caps)  # vanishing blocks gave their end caps up for the button's glyphs
         for ch in "HS\\/":  # ladders, stairs and chutes have no ends
             self.assertNotIn(by_char[ch]["byte"], caps)
         ids = [t["id"] for t in tiles]
@@ -1123,7 +1197,7 @@ class RealAssets(unittest.TestCase):
     def test_the_project_font_covers_the_text_the_game_uses(self) -> None:
         glyphs = ba.parse_font(ROOT / "assets" / "font.txt")
         chars = {g["char"] for g in glyphs}
-        for needed in set("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-!"):
+        for needed in set("ACDEFGHILMNOPRSTUVWYZ0123456789-"):
             self.assertIn(needed, chars)
 
 

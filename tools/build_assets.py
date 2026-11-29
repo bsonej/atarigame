@@ -35,6 +35,13 @@ FONT_LINES = [None, 0, 0, 1, 2, 2, 3, 4]
 GLYPHS = 128  # ANTIC mode 4 uses a 128-glyph, 1 KB character set
 F_SOLID, F_ONEWAY, F_DOT = 1, 2, 4
 MAX_PEGS = 2
+MAX_BLADES = 8
+BLADE_W = 7  # tiles in a blade hazard (BLADE_W in web/engine.js and src/main.s)
+MAX_SLIDES = 8
+MAX_SLIDE_LEN = 15
+SLIDE_DIR = {"r": 0, "l": 1, "d": 2, "u": 3}  # right, left, down, up
+BLADE_CH = "B"
+BLADE_DIGIT = set("01234567")
 MAX_COLLECT = 250  # items + dots: the game counts them in one byte
 SPLASH_W, SPLASH_H = 160, 176  # the title picture: ANTIC mode E, 2 bits a pixel, 40 bytes a line, 22 text rows tall
 SPLASH_LINE = SPLASH_W // 4
@@ -61,6 +68,17 @@ def _is_comment(line: str) -> bool:
 # ---------------------------------------------------------------- tiles
 
 
+def _tile_id(path: Path, n: int, text: str) -> int:
+    """The glyph id in a tile, cap, dot, twin or frame line."""
+    try:
+        tid = int(text)
+    except ValueError:
+        raise AssetError(f"{path}:{n}: tile id must be a number") from None
+    if not 0 <= tid < GLYPHS:
+        raise AssetError(f"{path}:{n}: tile id {tid} must be 0-{GLYPHS - 1}")
+    return tid
+
+
 def parse_tiles(path: Path) -> list[dict]:
     tiles: list[dict] = []
     cur: dict | None = None
@@ -80,17 +98,12 @@ def parse_tiles(path: Path) -> list[dict]:
                 raise AssetError(f"{path}:{n}: a tile cannot be both alt and glow (glow is the same tile in the other colour)")
             if "solid" in flags and "oneway" in flags:
                 raise AssetError(f"{path}:{n}: a tile cannot be both solid and oneway")
-            try:
-                tid = int(parts[1])
-            except ValueError:
-                raise AssetError(f"{path}:{n}: tile id must be a number")
-            if not 0 <= tid < GLYPHS:
-                raise AssetError(f"{path}:{n}: tile id {tid} must be 0-{GLYPHS - 1}")
+            tid = _tile_id(path, n, parts[1])
             if not re.fullmatch(r"[A-Z][A-Z0-9_]*", parts[2]):
                 raise AssetError(f"{path}:{n}: name {parts[2]!r} must be UPPER_CASE")
             char = None if parts[3] == "none" else parts[3]
-            if char is not None and (len(char) != 1 or char in "@ p"):
-                raise AssetError(f"{path}:{n}: map character must be one visible character other than '@' and 'p' (or 'none')")
+            if char is not None and (len(char) != 1 or char in "@pq "):
+                raise AssetError(f"{path}:{n}: map character must be one visible character other than '@', 'p' and 'q' (or 'none')")
             if any(t["id"] == tid for t in tiles):
                 raise AssetError(f"{path}:{n}: duplicate tile id {tid}")
             if char is not None and any(t["char"] == char for t in tiles):
@@ -147,12 +160,7 @@ def parse_cap(path: Path, n: int, text: str, tiles: list[dict]) -> dict:
     parts = text.split()
     if len(parts) < 4:
         raise AssetError(f"{path}:{n}: expected 'cap <id> <FAMILY> <L|R|LR> [rows=a-b] [outline=n]'")
-    try:
-        tid = int(parts[1])
-    except ValueError:
-        raise AssetError(f"{path}:{n}: tile id must be a number")
-    if not 0 <= tid < GLYPHS:
-        raise AssetError(f"{path}:{n}: tile id {tid} must be 0-{GLYPHS - 1}")
+    tid = _tile_id(path, n, parts[1])
     if any(t["id"] == tid for t in tiles):
         raise AssetError(f"{path}:{n}: duplicate tile id {tid}")
     fam = next((t for t in tiles if t["name"] == parts[2] and not t.get("family")), None)
@@ -193,12 +201,7 @@ def parse_dot(path: Path, n: int, text: str, tiles: list[dict]) -> dict:
     parts = text.split()
     if len(parts) != 3:
         raise AssetError(f"{path}:{n}: expected 'dot <id> <FAMILY>'")
-    try:
-        tid = int(parts[1])
-    except ValueError:
-        raise AssetError(f"{path}:{n}: tile id must be a number")
-    if not 0 <= tid < GLYPHS:
-        raise AssetError(f"{path}:{n}: tile id {tid} must be 0-{GLYPHS - 1}")
+    tid = _tile_id(path, n, parts[1])
     if any(t["id"] == tid for t in tiles):
         raise AssetError(f"{path}:{n}: duplicate tile id {tid}")
     fam = next((t for t in tiles if t["name"] == parts[2] and not t.get("family") and not t.get("dot_of")), None)
@@ -225,12 +228,7 @@ def parse_twin(path: Path, n: int, text: str, tiles: list[dict]) -> dict:
     parts = text.split()
     if len(parts) != 3:
         raise AssetError(f"{path}:{n}: expected 'twin <id> <FAMILY>'")
-    try:
-        tid = int(parts[1])
-    except ValueError:
-        raise AssetError(f"{path}:{n}: tile id must be a number")
-    if not 0 <= tid < GLYPHS:
-        raise AssetError(f"{path}:{n}: tile id {tid} must be 0-{GLYPHS - 1}")
+    tid = _tile_id(path, n, parts[1])
     if any(t["id"] == tid for t in tiles):
         raise AssetError(f"{path}:{n}: duplicate tile id {tid}")
     fam = next((t for t in tiles if t["name"] == parts[2] and not t.get("family") and not t.get("dot_of") and not t.get("twin_of")), None)
@@ -258,12 +256,7 @@ def parse_frame(path: Path, n: int, text: str, tiles: list[dict]) -> dict:
     parts = text.split()
     if len(parts) != 4 or not re.fullmatch(r"[A-Z][A-Z0-9_]*", parts[3]):
         raise AssetError(f"{path}:{n}: expected 'frame <id> <FAMILY> <SUFFIX>' (the suffix UPPER_CASE)")
-    try:
-        tid = int(parts[1])
-    except ValueError:
-        raise AssetError(f"{path}:{n}: tile id must be a number")
-    if not 0 <= tid < GLYPHS:
-        raise AssetError(f"{path}:{n}: tile id {tid} must be 0-{GLYPHS - 1}")
+    tid = _tile_id(path, n, parts[1])
     if any(t["id"] == tid for t in tiles):
         raise AssetError(f"{path}:{n}: duplicate tile id {tid}")
     fam = next((t for t in tiles if t["name"] == parts[2] and not t.get("frame_of") and not t.get("dot_of") and not t.get("twin_of")), None)
@@ -661,6 +654,220 @@ def render_sprites(frames: list[tuple[str, list[int], list[int], list[int]]]) ->
 # --------------------------------------------------------------- levels
 
 
+def blade_runs(rows: list[str]) -> tuple[list[tuple[int, int, int | None]], list[str]]:
+    """The blade hazards in a level, in reading order, and what is wrong with them.
+
+    A blade is exactly BLADE_W (7) tiles. ``B`` in every tile, or a digit ``0``-``7`` in the middle tile: that many
+    half-seconds after the first blade. No digit means the same timing as the first. ``off`` is that digit, or None.
+    """
+    runs: list[tuple[int, int, int | None]] = []
+    problems: list[str] = []
+    for r, line in enumerate(rows):
+        c = 0
+        while c < len(line):
+            if line[c] != BLADE_CH and line[c] not in BLADE_DIGIT:
+                c += 1
+                continue
+            a = c
+            while c < len(line) and (line[c] == BLADE_CH or line[c] in BLADE_DIGIT):
+                c += 1
+            chunk = line[a:c]
+            digits = [i for i, ch in enumerate(chunk) if ch != BLADE_CH]
+            where = f"column {a}, row {r}"
+            if r == 0:
+                problems.append(f"the blades at {where} are on the score row")
+            elif len(chunk) != BLADE_W:
+                problems.append(f"the blades at {where} are {len(chunk)} tiles wide: blades are always {BLADE_W} tiles")
+            elif digits != [] and digits != [BLADE_W // 2]:
+                problems.append(f"the blades at {where}: the delay digit goes in the middle tile (0 to 7 half-seconds, or none)")
+            else:
+                runs.append((a, r, None if not digits else int(chunk[BLADE_W // 2])))
+    if len(runs) > MAX_BLADES:
+        problems.append(f"{len(runs)} blade hazards, at most {MAX_BLADES} per level")
+    return runs, problems
+
+
+def slide_runs(grid: list[str]) -> tuple[list[tuple[int, int, int, int, int]], list[str]]:
+    """Sliding platforms, in the order the game stores them.
+
+    A horizontal line of the same character (`r` right, `l` left, `d` down, `u` up) is one platform,
+    a vertical line is one, and a single cell is a row of one. Each record is
+    (column, row, length, direction, horizontal)."""
+    seen = [[False] * COLS for _ in range(ROWS)]
+    runs: list[tuple[int, int, int, int, int]] = []
+    problems: list[str] = []
+
+    def take(cells: list[tuple[int, int]], horiz: bool) -> None:
+        c, r = cells[0]
+        for x, y in cells:
+            seen[y][x] = True
+        if any(y == 0 for _, y in cells):
+            problems.append(f"the sliding platform at column {c}, row {r} is on the score row")
+            return
+        if len(cells) > MAX_SLIDE_LEN:
+            problems.append(
+                f"the sliding platform at column {c}, row {r} is {len(cells)} tiles long: at most {MAX_SLIDE_LEN}"
+            )
+            return
+        runs.append((c, r, len(cells), SLIDE_DIR[grid[r][c]], 1 if horiz else 0))
+
+    for r, line in enumerate(grid):
+        c = 0
+        while c < COLS:
+            ch = line[c] if c < len(line) else "."
+            if ch not in SLIDE_DIR:
+                c += 1
+                continue
+            a = c
+            while c < COLS and c < len(line) and line[c] == ch:
+                c += 1
+            if c - a >= 2:
+                take([(x, r) for x in range(a, c)], True)
+    for c in range(COLS):
+        r = 0
+        while r < ROWS:
+            line = grid[r]
+            ch = line[c] if c < len(line) else "."
+            if ch not in SLIDE_DIR or seen[r][c]:
+                r += 1
+                continue
+            a = r
+            while r < ROWS and c < len(grid[r]) and grid[r][c] == ch and not seen[r][c]:
+                r += 1
+            if r - a >= 2:
+                take([(c, y) for y in range(a, r)], False)
+    for r, line in enumerate(grid):
+        for c in range(min(COLS, len(line))):
+            if line[c] in SLIDE_DIR and not seen[r][c]:
+                take([(c, r)], True)
+    if len(runs) > MAX_SLIDES:
+        problems.append(f"{len(runs)} sliding platforms, at most {MAX_SLIDES} per level")
+    return runs, problems
+
+
+LINKS_MARK = "links:"  # in a level file, this line starts the link layer: 24 more rows of 40 characters
+LINK_GROUPS = 8  # the digits 1-8 (and the letters A-H for a falling part released by that group)
+MAX_BUTTONS = 8
+MAX_LINKS = 24  # entries in one level's link table
+MAX_GRAVITY = 8  # falling parts per level
+LINK_CHARS = "." + "12345678" + "ABCDEFGH"
+LINK_TARGETS = "Xv" + "".join(SLIDE_DIR)  # what a digit may sit on besides a button: a bomb block, a vanishing block, a sliding platform
+GRAVITY_TILES = "#=WHS~o^" + "}>)]{<(["  # what a falling part may be made of (not items, doors, blades, buttons, teleporters, trampolines, chutes ...)
+LINK_ARM, LINK_SLIDE, LINK_FALL = 0, 1, 2  # entry types of the link table
+
+
+def split_links(lines: list[str]) -> tuple[list[str], list[str] | None]:
+    """The map rows, and the link layer's rows if the file has the ``links:`` line."""
+    if LINKS_MARK in lines:
+        i = lines.index(LINKS_MARK)
+        return lines[:i], lines[i + 1:]
+    return lines, None
+
+
+def link_layer(grid: list[str], layer: list[str] | None, slides: list[tuple[int, int, int, int, int]]) -> tuple[dict, list[str]]:
+    """Compile the link layer: which buttons there are, what each group does, which parts fall.
+
+    A digit 1-8 over a button tile (``_``) puts that run of the button in that group. The same digit over a bomb block,
+    a vanishing block or a sliding platform makes the group set it off (bombs and vanishing blocks by horizontal run, a
+    sliding platform as a whole). A letter A-H over tiles marks a falling part released by group 1-8: each part (a
+    4-connected set of one letter) must be a full rectangle of tiles that can fall. A slide a button controls no longer
+    moves when a jump crosses it.
+
+    Returns ({buttons: (column, row, length, group)..., links: (type, group, a, b, c)..., gravs: (column, row, w, h)...,
+    linked: set of slide indices}, problems)."""
+    out: dict = {"buttons": [], "links": [], "gravs": [], "linked": set()}
+    problems: list[str] = []
+    if layer is None:
+        return out, problems
+    if len(layer) != ROWS:
+        return out, [f"the link layer has {len(layer)} rows, needs {ROWS}"]
+    for r, line in enumerate(layer):
+        if len(line) != COLS:
+            return out, [f"link layer row {r} is {len(line)} wide, needs {COLS}"]
+        for c, ch in enumerate(line):
+            if ch not in LINK_CHARS:
+                return out, [f"unknown link character {ch!r} at row {r}, column {c}"]
+
+    def at(c: int, r: int) -> tuple[str, str]:
+        return grid[r][c], layer[r][c]
+
+    # buttons: horizontal runs of one group
+    for r in range(ROWS):
+        c = 0
+        while c < COLS:
+            ch, lk = at(c, r)
+            if ch != "_":
+                c += 1
+                continue
+            a = c
+            while c < COLS and at(c, r) == ("_", lk):
+                c += 1
+            if lk.isdigit():
+                out["buttons"].append((a, r, c - a, int(lk) - 1))
+    if len(out["buttons"]) > MAX_BUTTONS:
+        problems.append(f"{len(out['buttons'])} buttons, at most {MAX_BUTTONS} per level")
+    # targets: bomb and vanishing runs, sliding platforms
+    for r in range(ROWS):
+        for c in range(COLS):
+            ch, lk = at(c, r)
+            if lk.isdigit() and ch != "_" and ch not in LINK_TARGETS:
+                problems.append(f"the link {lk} at row {r}, column {c} is not on a button, a bomb block, a vanishing block or a sliding platform")
+        c = 0
+        while c < COLS:
+            ch, lk = at(c, r)
+            if not (lk.isdigit() and ch in "Xv"):
+                c += 1
+                continue
+            a = c
+            while c < COLS and at(c, r)[0] in "Xv" and at(c, r)[1] == lk:
+                c += 1
+            out["links"].append((LINK_ARM, int(lk) - 1, a, r, c - a))
+    for i, (c0, r0, length, d, h) in enumerate(slides):
+        cells = [(c0 + k, r0) if h else (c0, r0 + k) for k in range(length)]
+        groups = {layer[r][c] for c, r in cells if layer[r][c].isdigit()}
+        if len(groups) > 1:
+            problems.append(f"the sliding platform at column {c0}, row {r0} has more than one link number")
+        elif groups:
+            out["links"].append((LINK_SLIDE, int(groups.pop()) - 1, i, 0, 0))
+            out["linked"].add(i)
+    # falling parts
+    seen = [[False] * COLS for _ in range(ROWS)]
+    for r in range(ROWS):
+        for c in range(COLS):
+            ch, lk = at(c, r)
+            if not lk.isalpha() or seen[r][c]:
+                continue
+            stack, cells = [(c, r)], []
+            seen[r][c] = True
+            while stack:
+                x, y = stack.pop()
+                cells.append((x, y))
+                for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+                    if 0 <= nx < COLS and 0 <= ny < ROWS and not seen[ny][nx] and layer[ny][nx] == lk:
+                        seen[ny][nx] = True
+                        stack.append((nx, ny))
+            xs = [x for x, _ in cells]
+            ys = [y for _, y in cells]
+            c0, c1, r0, r1 = min(xs), max(xs), min(ys), max(ys)
+            if len(cells) != (c1 - c0 + 1) * (r1 - r0 + 1):
+                problems.append(f"the falling part at column {c0}, row {r0} must be a full rectangle")
+                continue
+            bad = next(((x, y) for x, y in cells if grid[y][x] not in GRAVITY_TILES), None)
+            if bad:
+                problems.append(f"the falling part at column {c0}, row {r0} has a tile that cannot fall ({grid[bad[1]][bad[0]]!r} at row {bad[1]}, column {bad[0]})")
+                continue
+            if r0 == 0:
+                problems.append(f"the falling part at column {c0}, row {r0} is on the score row")
+                continue
+            out["links"].append((LINK_FALL, ord(lk) - 65, len(out["gravs"]), 0, 0))
+            out["gravs"].append((c0, r0, c1 - c0 + 1, r1 - r0 + 1))
+    if len(out["gravs"]) > MAX_GRAVITY:
+        problems.append(f"{len(out['gravs'])} falling parts, at most {MAX_GRAVITY} per level")
+    if len(out["links"]) > MAX_LINKS:
+        problems.append(f"{len(out['links'])} link entries, at most {MAX_LINKS} per level (a bomb or vanishing block counts once for each separate run)")
+    return out, problems
+
+
 def parse_level(path: Path, tile_chars: dict[str, int], solid_bytes: set[int] | None = None,
                 caps: dict[int, dict[str, int]] | None = None, text: str | None = None,
                 dots: dict[int, int] | None = None, door: tuple[int, ...] | None = None,
@@ -674,9 +881,10 @@ def parse_level(path: Path, tile_chars: dict[str, int], solid_bytes: set[int] | 
         text = path.read_text(encoding="utf-8")
     grid = [line.rstrip("\n") for line in text.splitlines() if line.strip() and not _is_comment(line)]
     # Lines starting with '#' are map rows (walls); header comments start with '# '.
+    grid, layer = split_links(grid)
     if len(grid) != ROWS:
         raise AssetError(f"{path}: has {len(grid)} map rows, needs {ROWS}")
-    data, spawn, items, peg_marks = [], None, 0, []
+    data, spawn, peg_marks = [], None, []
     for r, line in enumerate(grid):
         if len(line) != COLS:
             raise AssetError(f"{path}: row {r} is {len(line)} wide, needs {COLS}")
@@ -687,15 +895,30 @@ def parse_level(path: Path, tile_chars: dict[str, int], solid_bytes: set[int] | 
                 spawn = (c, r)
                 data.append(0)
                 continue
-            if ch == "p":
-                peg_marks.append((c, r))
+            if ch in ("p", "q"):
+                peg_marks.append((c, r, 1 if ch == "q" else 0))
                 data.append(0)
+                continue
+            if ch in SLIDE_DIR:
+                data.append(tile_chars["#"])  # the same brick as a normal platform; the trap is that it slides
+                continue
+            if ch in BLADE_DIGIT:
+                data.append(tile_chars.get(BLADE_CH, 0))
                 continue
             if ch not in tile_chars:
                 raise AssetError(f"{path}: unknown character {ch!r} at row {r}, column {c}")
             data.append(tile_chars[ch])
     if spawn is None:
         raise AssetError(f"{path}: no '@' player start")
+    blades, blade_problems = blade_runs(grid)
+    if blade_problems:
+        raise AssetError(f"{path}: {blade_problems[0]}")
+    slides, slide_problems = slide_runs(grid)
+    if slide_problems:
+        raise AssetError(f"{path}: {slide_problems[0]}")
+    link, link_problems = link_layer(grid, layer, slides)
+    if link_problems:
+        raise AssetError(f"{path}: {link_problems[0]}")
     stars = sum(1 for b in data if b == tile_chars.get("*", -1))
     if stars == 0:
         raise AssetError(f"{path}: no items ('*') to collect")
@@ -723,7 +946,7 @@ def parse_level(path: Path, tile_chars: dict[str, int], solid_bytes: set[int] | 
         if problems:
             raise AssetError(f"{path}: {problems[0]}")
     platform = platform_bytes(tile_chars, solid_bytes, door)
-    pegs = [peg_for(path, data, c, r, solid_bytes, platform) for c, r in peg_marks]
+    pegs = [(*peg_for(path, data, c, r, solid_bytes, platform), kind) for c, r, kind in peg_marks]
     if len(pegs) > MAX_PEGS:
         raise AssetError(f"{path}: {len(pegs)} pegs, at most {MAX_PEGS} per level")
     plain = data
@@ -740,7 +963,8 @@ def parse_level(path: Path, tile_chars: dict[str, int], solid_bytes: set[int] | 
         data = apply_twins(data, twins)
     data += [0] * (LEVEL_BYTES - len(data))
     return {"name": path.stem, "data": data, "spawn": spawn, "items": stars + ndots, "stars": stars, "dots": ndots,
-            "doors": doors, "pegs": pegs}
+            "doors": doors, "pegs": pegs, "blades": blades, "slides": slides,
+            "buttons": link["buttons"], "links": link["links"], "gravs": link["gravs"], "linked": sorted(link["linked"])}
 
 
 def platform_bytes(tile_chars: dict[str, int], solid: set[int], door: tuple[int, ...] | None) -> set[int]:
@@ -828,7 +1052,19 @@ def render_levels(levels: list[dict]) -> str:
             f"        .byte {lv['spawn'][0]},{lv['spawn'][1]}",
             f"{n.upper()}_ITEMS = {lv['items']}",
             f"{n}_pegs:",
-            f"        .byte {len(lv['pegs'])}" + "".join(f",{x},{y},{lo},{hi},{d}" for x, y, lo, hi, d in lv["pegs"]),
+            f"        .byte {len(lv['pegs'])}" + "".join(f",{x},{y},{lo},{hi},{d},{k}" for x, y, lo, hi, d, k in lv["pegs"]),
+            f"{n}_blades:",
+            f"        .byte {len(lv['blades'])}" + "".join(
+                f",{c},{r},{255 if off is None else off}" for c, r, off in lv["blades"]
+            ),
+            f"{n}_slides:",
+            f"        .byte {len(lv['slides'])}" + "".join(
+                f",{c},{r},{length | (d << 4) | (h << 6) | (128 if i in lv['linked'] else 0)}" for i, (c, r, length, d, h) in enumerate(lv["slides"])
+            ),
+            f"{n}_links:",
+            f"        .byte {len(lv['buttons'])}" + "".join(f",{c},{r},{length},{g}" for c, r, length, g in lv["buttons"]),
+            f"        .byte {len(lv['links'])}" + "".join(f",{(t << 4) | g},{x},{y},{z}" for t, g, x, y, z in lv["links"]),
+            f"        .byte {len(lv['gravs'])}" + "".join(f",{c},{r},{w},{h}" for c, r, w, h in lv["gravs"]),
         ]
     names = [lv["name"] for lv in levels]
     out += [
@@ -838,6 +1074,12 @@ def render_levels(levels: list[dict]) -> str:
         "level_items: .byte " + ",".join(f"{n.upper()}_ITEMS" for n in names),
         "level_pg_lo: .byte " + ",".join(f"<{n}_pegs" for n in names),
         "level_pg_hi: .byte " + ",".join(f">{n}_pegs" for n in names),
+        "level_bl_lo: .byte " + ",".join(f"<{n}_blades" for n in names),
+        "level_bl_hi: .byte " + ",".join(f">{n}_blades" for n in names),
+        "level_sl_lo: .byte " + ",".join(f"<{n}_slides" for n in names),
+        "level_sl_hi: .byte " + ",".join(f">{n}_slides" for n in names),
+        "level_lk_lo: .byte " + ",".join(f"<{n}_links" for n in names),
+        "level_lk_hi: .byte " + ",".join(f">{n}_links" for n in names),
         "level_sx:    .byte " + ",".join(str(lv["spawn"][0] * 4) for lv in levels),  # start px
         "level_sy:    .byte " + ",".join(str(lv["spawn"][1] * 8) for lv in levels),  # start py
     ]
@@ -1002,7 +1244,7 @@ def parse_palette(path: Path) -> dict:
         try:
             nums = [int(v, 16) for v in vals]
         except ValueError:
-            raise AssetError(f"{path}:{n}: colours are hex bytes, got {vals!r}")
+            raise AssetError(f"{path}:{n}: colours are hex bytes, got {vals!r}") from None
         if any(not 0 <= v <= 255 for v in nums):
             raise AssetError(f"{path}:{n}: colour bytes are 00-FF")
         if key == "hues":

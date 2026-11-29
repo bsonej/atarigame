@@ -1,4 +1,4 @@
-"""The editor's JavaScript (web/model.js, web/engine.js) against the real thing.
+"""The editor's JavaScript (web/model.mjs, web/engine.js) against the real thing.
 
 * ``CompileParity``: the editor compiles a level (tile bytes with end caps, start, item count, pegs) exactly
   as tools/build_assets.py does, for every shipped level and for random levels. Needs only node.
@@ -156,6 +156,10 @@ class CompileParity(unittest.TestCase):
         self.assertEqual((got["stars"], got["dots"]), (want["stars"], want["dots"]))
         self.assertEqual(got["doors"], [list(d) for d in want["doors"]])
         self.assertEqual(got["pegs"], [list(p) for p in want["pegs"]])
+        self.assertEqual(
+            [(s["c"], s["r"], s["len"], s["dir"], s["horiz"]) for s in got["slides"]],
+            [tuple(s) for s in want["slides"]],
+        )
 
     def test_every_shipped_level_compiles_the_same_way(self) -> None:
         for path in LEVELS:
@@ -282,7 +286,7 @@ class EngineMatchesGame(Arena):
         g.poke_bytes(g.screen_addr + 40, lv["data"][40:960])
         for name, value in dict(
             px=lv["spawn"][0] * 4, py=lv["spawn"][1] * 8, state=0, jt=0xFF, bn=0, jumped=0, hop=0, fall=0, vx=0, vfrac=0, cfrac=0, fcount=0,
-            gtick=0, cacc_t=0, cacc=4, anim=0, moved=0, joy=0, joyprev=0, left=lv["items"], lives=1, pg_n=0,
+            gtick=0, cacc_t=0, cacc=4, anim=0, moved=0, joy=0, joyprev=0, left=lv["items"], lives=1, pg_n=0, sl_n=0, bl_n=0, lk_nb=0, gv_n=0, # the real level the test sits in has none of these in a random map
             tp_t=0, tp_lock=0, tp_s4=0,
         ).items():
             g.poke(name, value)
@@ -410,7 +414,7 @@ class EngineMatchesGame(Arena):
     def test_standing_on_the_pegs_block(self) -> None:
         for index, path in enumerate(LEVELS):
             pegs = compile_level(path)["pegs"]
-            for n, (x, y, lo, hi, d) in enumerate(pegs):
+            for n, (x, y, lo, hi, d, *_) in enumerate(pegs):
                 for start_x in (lo, (lo + hi) // 2 & ~3, hi):
                     with self.subTest(level=index + 1, peg=n, x=start_x):
                         self.fresh()

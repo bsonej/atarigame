@@ -466,29 +466,29 @@ class GameLogic(Base):
         self.assertEqual(g.state, GROUND)
 
     # ---- jumping ----
-    def test_jump_rises_26_pixels_and_lands(self) -> None:
+    def test_jump_rises_34_pixels_and_lands(self) -> None:
         g = self.g
-        g.poke("px", 80)  # top floor, open air above
-        g.poke("py", FLOOR_Y[8])
+        g.poke("px", 12)  # bottom floor, clear air above
+        g.poke("py", FLOOR_Y[23])
         g.idle(2)
-        self.assertEqual((g.py, g.state), (FLOOR_Y[8], GROUND))
+        self.assertEqual((g.py, g.state), (FLOOR_Y[23], GROUND))
         g.step(FIRE)
         self.assertEqual(g.state, AIR)
         ys = []
-        for _ in range(40):
+        for _ in range(50):
             g.idle()
             ys.append(g.py)
             if g.state == GROUND:
                 break
         apex = ys.index(min(ys))
-        self.assertEqual(min(ys), FLOOR_Y[8] - 26)
-        self.assertEqual((g.py, g.state), (FLOOR_Y[8], GROUND))
+        self.assertEqual(min(ys), FLOOR_Y[23] - 34)
+        self.assertEqual((g.py, g.state), (FLOOR_Y[23], GROUND))
         self.assertEqual(ys[apex:], sorted(ys[apex:]), "no bouncing after the apex")
 
     def test_he_floats_down_slower_than_he_rises_and_the_fall_still_counts_pixels(self) -> None:
         g = self.g
-        g.poke("px", 80)
-        g.poke("py", FLOOR_Y[8])
+        g.poke("px", 12)  # bottom floor, clear air above
+        g.poke("py", FLOOR_Y[23])
         g.idle(2)
         g.step(FIRE)
         ys, falls = [g.py], [g.fall]
@@ -501,66 +501,99 @@ class GameLogic(Base):
         apex = ys.index(min(ys))
         down = ys[apex:]
         steps = [b - a for a, b in zip(down, down[1:]) if b != a]  # (not the frame at the apex, nor the landing one)
-        self.assertEqual(sum(steps), 26)
+        self.assertEqual(sum(steps), 34)
         self.assertTrue(set(steps) <= {1, 2} and steps[0] == 1, f"1 pixel a frame to begin with, never more than 2: {steps}")
-        self.assertEqual(steps[-1], 2, "full speed at the end of a fall of 26")
+        self.assertEqual(steps[-1], 2, "full speed at the end of a fall of 34")
         self.assertGreaterEqual(len(steps), apex + 4, f"the way down takes longer than the way up: {apex} frames up, {len(steps)} down")
         self.assertEqual(falls[-1], 0, "`fall` counts the pixels fallen (the lethal distance is unchanged) and is zero on the ground")
-        self.assertEqual(max(falls), 26)
+        self.assertEqual(max(falls), 34)
 
     def test_a_jump_goes_up_through_the_floor_overhead_on_lower_floors(self) -> None:
         g = self.g
+        g.poke("px", 12)  # bottom floor, clear air: nothing above him stops the rise
+        g.poke("py", SPAWN_Y)
+        g.poke("state", GROUND)
+        g.poke("jt", 0xFF)
+        g.idle(2)
         g.step(FIRE)
         ys = []
-        for _ in range(40):
+        for _ in range(50):
             g.idle()
             ys.append(g.py)
             if g.state == GROUND:
                 break
-        self.assertEqual(min(ys), SPAWN_Y - 26)  # nothing above him stops the rise (row 18's bricks are just overlaid)
+        self.assertEqual(min(ys), SPAWN_Y - 34)
         self.assertEqual((g.py, g.state), (SPAWN_Y, GROUND))
 
-    def test_a_jump_leaps_up_in_pitch(self) -> None:
-        """Fire on the ground plays a low rising fifth. Two frames later the spare voices echo it, flatter and quieter."""
+    def test_a_jump_boings(self) -> None:
+        """Fire on the ground plays a short rising boing: one pure tone climbs and fades, the other voices stay quiet."""
         g = self.g
-        fx = self.rom("jump_fx", 48)
-        self.assertEqual(fx[1] & 0xF0, 0xA0)
-        self.assertEqual(fx[3] & 0xF0, 0xA0)
-        self.assertGreater(fx[2], fx[0])  # the second voice sits below the lead
-        self.assertGreater(fx[0], fx[16])  # two frames on, the lead has risen
-        self.assertEqual(fx[5] | fx[7], 0)  # the echo has not started
-        self.assertEqual(fx[16 + 5] & 0xF0, 0xA0)  # voice 3 answers in pure tone
-        self.assertGreater(fx[16 + 4], fx[0])  # ... a step flat of the note that opened the jump
-        self.assertLess(fx[16 + 5] & 0x0F, fx[1] & 0x0F)
+        fx = self.rom("jump_fx", 14 * 8)
+        self.assertEqual(len(fx), 14 * 8)
+        lead = [fx[i * 8] for i in range(14)]
+        vol = [fx[i * 8 + 1] for i in range(14)]
+        self.assertTrue(all(v & 0xF0 == 0xA0 for v in vol), "a pure tone, the 8-bit square")
+        self.assertTrue(all(a > b for a, b in zip(lead, lead[1:])), "the pitch climbs")
+        self.assertGreater(vol[0] & 0x0F, vol[-1] & 0x0F, "and it fades")
+        self.assertEqual(fx[2:8], bytes(6), "one voice: the other three stay quiet")
         g.step(FIRE)
         self.assertEqual(g.state, AIR)
         self.assertEqual((g.sndk, g.sndp), (3, 1))
         self.assertEqual(self.pokey(), fx[:8])
-        g.idle(2)
-        self.assertEqual(self.pokey(), fx[16:24])
+        g.idle(3)
+        self.assertEqual(self.pokey(), fx[24:32])
+        self.assertLess(fx[24], fx[0])
 
     def test_holding_fire_does_not_bunny_hop(self) -> None:
         g = self.g
         g.step(FIRE, 80)
         self.assertEqual(g.state, GROUND)  # one jump, then it waits for a fresh press
 
-    def test_can_steer_in_the_air(self) -> None:
+    def test_a_jump_cannot_be_steered(self) -> None:
         g = self.g
-        g.poke("px", 80)  # the top floor, open air above (under the floors below a jump now goes up through them,
-        g.poke("py", FLOOR_Y[8])  # and sideways moves are blocked while his body is inside a brick)
+        g.poke("px", 12)  # brick floor, clear air above (the rollers beside it would keep sliding)
+        g.poke("py", FLOOR_Y[23])
+        g.idle(2)
+        g.step(FIRE)
+        g.step(RIGHT, 6)
+        self.assertEqual(g.px, 12, "a straight jump stays straight")
+        g.idle(40)
+        self.assertEqual(g.state, GROUND)
+
+    def test_a_sideways_jump_cannot_be_steered_until_he_lands(self) -> None:
+        g = self.g
+        g.poke("px", 12)  # brick, clear air above, so the committed drift is not stopped by a wall
+        g.poke("py", FLOOR_Y[23])
         g.idle(2)
         g.step(FIRE | RIGHT)
-        g.step(RIGHT, 10)
-        self.assertGreater(g.px, 80 + 8)
-        g.idle(30)
+        taken = g.px
+        g.step(LEFT, 4)
+        self.assertEqual(g.px, taken + 3, "holding left does not turn the jump around")
+        self.assertEqual(g.state, AIR)
+        coast = g.px
+        g.step(0, 4)
+        self.assertEqual(g.px, coast + 2, "the jump keeps its pace, and letting go does not stop it")
+        g.poke("px", 12)  # the committed jump would run off this floor; a straight jump lands where he stands
+        g.poke("py", FLOOR_Y[23])
+        g.poke("state", GROUND)
+        g.poke("jt", 0xFF)
+        g.step(FIRE)
+        g.run_until(lambda g: g.state == GROUND, limit=80, every=1)
         self.assertEqual(g.state, GROUND)
+        landed = g.px
+        g.step(LEFT)
+        self.assertEqual(g.px, landed - 1, "the stick works again once he has landed")
 
     def test_no_head_bump_under_a_floor(self) -> None:
         g = self.g
-        self.walk_to(40)  # open floor under row 18 (the ladder at column 8 is behind us)
+        g.poke("px", 12)  # open floor: a jump rises through empty air and comes back down
+        g.poke("py", FLOOR_Y[23])
+        g.poke("state", GROUND)
+        g.poke("jt", 0xFF)
+        g.idle(2)
         g.step(FIRE)
         top = min([g.py] + [(g.step(0) or g.py) for _ in range(50)])  # (the way down takes longer than the way up)
-        self.assertEqual(top, FLOOR_Y[23] - 26)
+        self.assertEqual(top, FLOOR_Y[23] - 34)
         self.assertEqual((g.state, g.py), (GROUND, FLOOR_Y[23]), "fell back down through the floor above")
 
     # ---- ladders ----

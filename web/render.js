@@ -3,7 +3,7 @@
 // A game pixel is one colour clock: twice as wide as it is tall. So one tile (4x8 pixels) is a square cell
 // of 8*zoom CSS pixels, and the 160x192 playfield is 40x24 square cells.
 
-import { COLS, ROWS } from './model.js';
+import { COLS, ROWS } from './model.mjs';
 import { FLOAT, bobFloat } from './spritemodel.js';
 import { ATARI_NTSC } from './atari-ntsc.js';
 
@@ -15,6 +15,8 @@ export const COLORS = {
   eye: '#ffffff',
   third: '#4941ae', // Atari $86: the ice blue, shared with his pupils and grin
   peg: atariColour(0x0e), // a white bath towel (PCOLR1)
+  pegBlue: atariColour(0x8c), // a laser peg
+  laser: atariColour(0x46), // its bolt, one scan line
   hud: '#f4f4f4',
 };
 
@@ -205,6 +207,12 @@ export function drawMap(ctx, atlas, map, cell, fromRow = 1, door = null) {
     for (let c = 0; c < COLS; c++) {
       const b = map[r * COLS + c];
       if (!b) continue;
+      if (b === 255) {
+        // the laser bolt: the third pixel row of the cell, red
+        ctx.fillStyle = COLORS.laser;
+        ctx.fillRect(c * cell, r * cell + (2 * cell) / 8, cell, cell / 8);
+        continue;
+      }
       if (door && door.bytes.includes(b)) drawDoorTile(ctx, atlas, b, c * cell, r * cell, cell, r, door);
       else drawTile(ctx, atlas, b, c * cell, r * cell, cell, 1, r);
     }
@@ -240,8 +248,11 @@ export function dissolveFrame(frame, masks, s4) {
   return { ...frame, rows: m(frame.rows), eyes: m(frame.eyes), thirdPx: frame.thirdPx ? m(frame.thirdPx) : frame.thirdPx };
 }
 
-// A bath towel: folded top, a tuck, a stripe, a fringe. Same bytes as peg_shape in src/main.s.
-export const PEG_SHAPE = [0x7c, 0x7c, 0x38, 0x7c, 0x54, 0x7c, 0x7c, 0x54];
+// A bath towel in the peg's own cell: folded top, a tuck, a stripe, a fringe. The ink is the right three
+// columns of that cell. Same bytes as peg_shape in src/main.s. Pointing right, those three columns are
+// reversed in place, so the towel turns over without leaving the cell.
+export const PEG_SHAPE = [0x70, 0x70, 0x30, 0x70, 0x50, 0x70, 0x70, 0x50];
+export const PEG_SHAPE_R = [0x70, 0x70, 0x60, 0x70, 0x50, 0x70, 0x70, 0x50];
 
 /**
  * The bubble-bath wipe between levels. Playfield rows 1..n are covered in suds, one new row every two frames

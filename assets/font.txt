@@ -4,6 +4,8 @@
 #   <5 rows of 3 characters: # = lit, . = clear>
 #
 # Tile ids: digits 0-9 -> 16-25, letters A-Z -> 32-57, anything else from 58 in file order.
+# Ids 59-61 and the unused letters B J K Q X are the blade hazard (assets/tiles.txt), so those
+# letters are not in this file. This file stops at the hyphen.
 # Level and screen files use these characters directly. In screen files and in code strings a
 # lowercase letter is the same glyph drawn with COLOR3 instead of COLOR2 (a second text colour).
 
@@ -13,13 +15,6 @@ glyph A
 ###
 #.#
 #.#
-
-glyph B
-##.
-#.#
-##.
-#.#
-##.
 
 glyph C
 .##
@@ -70,20 +65,6 @@ glyph I
 .#.
 ###
 
-glyph J
-..#
-..#
-..#
-#.#
-.#.
-
-glyph K
-#.#
-#.#
-##.
-#.#
-#.#
-
 glyph L
 #..
 #..
@@ -118,13 +99,6 @@ glyph P
 ##.
 #..
 #..
-
-glyph Q
-.#.
-#.#
-#.#
-###
-.##
 
 glyph R
 ##.
@@ -166,13 +140,6 @@ glyph W
 #.#
 ###
 ###
-#.#
-
-glyph X
-#.#
-#.#
-.#.
-#.#
 #.#
 
 glyph Y
@@ -264,25 +231,4 @@ glyph -
 ...
 ###
 ...
-...
-
-glyph !
-.#.
-.#.
-.#.
-...
-.#.
-
-glyph ?
-##.
-..#
-.#.
-...
-.#.
-
-glyph :
-...
-.#.
-...
-.#.
 ...

@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 from atari_palette import atari_rgb  # noqa: E402  the emulator's NTSC palette, shared with the editor
 # Mr. Bubble's colours come from assets/palette.txt: player (body), eyes, and ice (his third colour, the missiles)
 PEG = atari_rgb(0x0E)  # the white bath towel (PCOLR1)
-PEG_SHAPE = (0x7C, 0x7C, 0x38, 0x7C, 0x54, 0x7C, 0x7C, 0x54)  # peg_shape in src/main.s
+PEG_SHAPE = (0x70, 0x70, 0x30, 0x70, 0x50, 0x70, 0x70, 0x50)  # peg_shape in src/main.s
 PLAYER_FLOAT = 2  # he is a bubble: drawn this many lines above the surface (PLAYER_FLOAT in src/main.s)
 
 

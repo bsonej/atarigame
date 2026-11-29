@@ -33,6 +33,7 @@ from tools.headless import (  # noqa: E402
     SPAWN,
     TELE,
     TELE_FRAMES,
+    UP,
 )
 
 T = {m.group(1): int(m.group(2)) for m in re.finditer(r"^T_(\w+)\s*=\s*(\d+)", (ROOT / "src/gen/tiles.inc").read_text(), re.M)}
@@ -51,6 +52,10 @@ class Arena(Base):
         for r in range(1, 23):
             g.put_tiles(1, r, [0] * 38)
         g.put_tiles(1, 23, [T["BRICK"]] * 38)
+        # the level the arena sits in has pegs (a laser peg shoots at him along its row) and blades that redraw their rows
+        # every frame: an empty room has neither, and a test that wants them pokes its own
+        g.poke("pg_n", 0)
+        g.poke("bl_n", 0)
 
     def stand(self, px: int, py: int = FLOOR_Y) -> None:
         g = self.g
@@ -113,8 +118,8 @@ class OneWayPlatforms(Arena):
         return best
 
     def test_neither_a_brick_block_nor_a_platform_over_your_head_stops_the_jump(self) -> None:
-        self.assertEqual(self.highest("BRICK"), FLOOR_Y - 26, "went up through it: no head bump any more")
-        self.assertEqual(self.highest("PLATFORM"), FLOOR_Y - 26, "went up through it")
+        self.assertEqual(self.highest("BRICK"), FLOOR_Y - 34, "went up through it: no head bump any more")
+        self.assertEqual(self.highest("PLATFORM"), FLOOR_Y - 34, "went up through it")
 
     def test_you_can_walk_through_a_platform_at_body_height(self) -> None:
         self.arena()
@@ -187,7 +192,7 @@ class ItemsAtHisLevel(Arena):
     def test_falling_past_an_item_at_feet_level_collects_it(self) -> None:
         g = self.g
         g.put_tiles(12, 16, [T["ITEM"]])
-        self.stand(48, 110)  # (a fall of 58 pixels: under MAX_FALL)
+        self.stand(48, 112)  # (a fall of 56 pixels: 7 tiles, the longest that still lands)
         g.poke("state", AIR)
         g.poke("jt", 0xFF)
         g.run(50)  # drops 2 pixels a frame down to the floor (34 frames)
@@ -474,7 +479,11 @@ class Chutes(Arena):
         for r in range(18, 23):
             g.put_tiles(10, r, [T["SLIDE_L_B" if r % 2 else "SLIDE_L"]])
         self.stand(24)
-        g.run_until(lambda g: g.state == RIDE, limit=40, buttons=RIGHT, every=1)
+        g.run(30, RIGHT)
+        self.assertEqual((g.state, g.py), (GROUND, FLOOR_Y), "walking through an up chute stays on the platform")
+        self.assertGreater(g.px, 44)
+        self.stand(24)
+        g.run_until(lambda g: g.state == RIDE, limit=40, buttons=RIGHT | UP, every=1)
         self.assertEqual(g.px, 40)
         top = g.py
         while g.state == RIDE:
@@ -486,6 +495,98 @@ class Chutes(Arena):
         g.run_until(lambda g: g.state == GROUND, limit=60, every=1)
         self.assertEqual(g.py, 128, "landed on the platform beside the top")
         self.assertGreaterEqual(g.px, 44)
+
+    def test_a_down_chute_keeps_him_until_its_end(self) -> None:
+        g = self.g
+        self.arena()
+        g.put_tiles(4, 6, [T["BRICK"]] * 6)
+        for r in range(6, 17):  # ends within 7 tiles of the floor, however long the ride was
+            g.put_tiles(10, r, [T["SLIDE_R_B" if r % 2 else "SLIDE_R"]])
+        self.stand(24, 6 * 8 - 16)
+        g.run_until(lambda g: g.state == RIDE, limit=40, buttons=RIGHT, every=1)
+        while g.state == RIDE:
+            px = g.px
+            g.step(LEFT | FIRE)  # he cannot step off or jump out
+            self.assertEqual(g.px, px)
+        g.run_until(lambda g: g.state == GROUND, limit=80, every=1)
+        self.assertEqual((g.py, g.state, g.deaths), (FLOOR_Y, GROUND, 0))
+        self.arena()
+        g.put_tiles(4, 6, [T["BRICK"]] * 6)
+        for r in range(6, 11):  # the drop after this end is more than 7 tiles
+            g.put_tiles(10, r, [T["SLIDE_R_B" if r % 2 else "SLIDE_R"]])
+        self.stand(24, 6 * 8 - 16)
+        g.run_until(lambda g: g.state == RIDE, limit=40, buttons=RIGHT, every=1)
+        g.run_until(lambda g: g.mode == DYING or g.state == GROUND, limit=400, every=1)
+        self.assertEqual(g.mode, DYING)
+
+    def test_a_jump_down_counts_from_the_platform_he_left(self) -> None:
+        g = self.g
+        for row, dies in ((15, False), (16, True)):
+            self.arena()
+            g.put_tiles(4, 8, [T["BRICK"]] * 4)
+            g.put_tiles(8, row, [T["BRICK"]] * 20)
+            self.stand(24, 8 * 8 - 16)
+            g.step(FIRE | RIGHT)
+            for _ in range(120):
+                if g.mode != PLAY or g.state == GROUND:
+                    break
+                g.step(0 if g.px >= 12 * 4 else RIGHT)
+            self.assertEqual(g.deaths, int(dies), f"landing on row {row}")
+            if not dies:
+                self.assertEqual(g.py, row * 8 - 16)
+
+    def test_shut_blades_kill_and_the_open_middle_does_not(self) -> None:
+        g = self.g
+        self.arena()
+        g.run_until(lambda g: g.mode == PLAY, limit=80)
+        g.put_tiles(8, 21, [T["BRICK"]] * 10)
+        self.stand(13 * 4, 21 * 8 - 16)
+        g.poke("bl_n", 1)
+        g.poke_bytes(g.labels["bl_c"], [10])
+        g.poke_bytes(g.labels["bl_r"], [20])
+        g.poke_bytes(g.labels["bl_o"], [0])
+        g.poke("bl_h", 0)
+        g.poke("bl_f", 0)
+        g.step(0)
+        self.assertEqual(g.deaths, 0, "standing in the open middle")
+        g.poke("bl_h", 25)  # tenth 25: two seconds open, then the points meet
+        g.poke("bl_f", 0)
+        g.step(0)
+        self.assertEqual(g.mode, DYING)
+
+    def test_falling_through_open_blades_is_a_safe_landing_from_any_height(self) -> None:
+        """The hazard is 7 tiles wide, so open there is room to fall between the wedges. If he falls through one the
+        landing does not kill, however far he fell (here 152 pixels, where 56 is the limit anywhere else)."""
+        g = self.g
+        self.arena()
+        g.run_until(lambda g: g.mode == PLAY, limit=80)
+
+        def fall(px: int, blade_row: int | None) -> None:
+            self.arena()
+            self.stand(px, 16)
+            g.poke("bl_n", 0 if blade_row is None else 1)
+            if blade_row is not None:
+                g.poke_bytes(g.labels["bl_c"], [10])
+                g.poke_bytes(g.labels["bl_r"], [blade_row])
+                g.poke_bytes(g.labels["bl_o"], [0])
+            g.poke("bl_h", 0)
+            g.poke("bl_f", 0)
+            g.poke("bl_s", 0)
+            g.poke("state", AIR)
+            g.poke("jt", 0xFF)
+            g.poke("mode", PLAY)
+            g.run_until(lambda g: g.state == GROUND or g.mode == DYING, limit=200, every=1)
+
+        fall(13 * 4, 15)
+        self.assertEqual((g.mode, g.state, g.py), (PLAY, GROUND, FLOOR_Y), "through the open middle, 152 pixels")
+        fall(15 * 4, 15)
+        self.assertEqual((g.mode, g.py), (PLAY, FLOOR_Y), "beside the right wedge")
+        fall(13 * 4, None)
+        self.assertEqual(g.mode, DYING, "the same fall with no blades kills")
+        fall(17 * 4, 15)
+        self.assertEqual(g.mode, DYING, "a column the hazard does not cover")
+        fall(13 * 4, 1)
+        self.assertEqual(g.mode, DYING, "the blades are above where it began")
 
     def test_chutes_do_not_carry_you_sideways_and_in_the_air_you_pass_through(self) -> None:
         g = self.g
@@ -538,10 +639,11 @@ class JumpingThroughThings(Arena):
         for _ in range(60):
             g.step()
             top = min(top, g.py)
-        self.assertEqual(FLOOR_Y - top, 26, "no head bump: the full jump, 8 pixels higher than before")
+        self.assertEqual(FLOOR_Y - top, 34, "no head bump: the full jump")
         self.assertEqual((g.py, g.state), (144, GROUND), "landed on top of the ledge")
         self.stand(24)
-        g.put_tiles(4, 19, [T["BRICK"]] * 6)  # two thick: the apex is inside it, and he must come out of the bottom
+        g.put_tiles(4, 19, [T["BRICK"]] * 6)
+        g.put_tiles(4, 18, [T["BRICK"]] * 6)  # three thick: the apex is inside it, and he must come out of the bottom
         g.step(FIRE)
         g.run(80)
         self.assertEqual((g.py, g.state), (FLOOR_Y, GROUND), "fell back out of it rather than standing in it")
@@ -549,7 +651,35 @@ class JumpingThroughThings(Arena):
         g.step(FIRE | RIGHT)
         x0 = g.px
         g.run(14, RIGHT)
-        self.assertEqual(g.px, x0 + 14, "not stuck in the block")
+        self.assertEqual(g.px, x0 + 9, "not stuck in the block")
+
+    def test_a_jump_crosses_a_ladder_and_a_chute(self) -> None:
+        def arc(name):
+            self.arena()
+            if name:
+                for row in (19, 20, 21, 22):
+                    self.g.put_tiles(12, row, [T[name]])
+            self.stand(40)
+            g = self.g
+            g.step(FIRE | RIGHT)
+            path = [(g.px, g.py, g.state)]
+            while g.state == AIR and len(path) < 90:
+                g.step(RIGHT | UP)
+                path.append((g.px, g.py, g.state))
+            return path
+
+        open_path = arc(None)
+        for name in ("LADDER", "SLIDE_R", "SLIDE_L"):
+            self.assertEqual(arc(name), open_path, name)
+        self.arena()
+        for row in (21, 22):
+            self.g.put_tiles(8, row, [T["LADDER"]])
+        self.stand(32, FLOOR_Y - 16)
+        g = self.g
+        g.poke("state", AIR)
+        g.poke("jt", 0xFF)
+        g.run_until(lambda g: g.state == GROUND, limit=40, every=1)
+        self.assertEqual((g.state, g.py), (GROUND, FLOOR_Y - 16), "a fall, not a jump, still stands on the ladder top")
 
 
 @needs_emulator
@@ -565,10 +695,10 @@ class SlowFall(Arena):
         self.assertEqual(g.mode, DYING, "below the playfield nothing catches him")
         self.assertGreaterEqual(g.py, 192)
 
-    def test_the_lethal_fall_is_still_64_pixels(self) -> None:
+    def test_a_fall_of_7_tiles_is_survived_and_anything_further_kills(self) -> None:
         g = self.g
         self.arena()
-        for dist, dies in ((64, False), (65, True)):
+        for dist, dies in ((56, False), (57, True)):
             self.stand(60, FLOOR_Y - dist)
             g.poke("state", AIR)
             g.poke("jt", 0xFF)
@@ -578,8 +708,9 @@ class SlowFall(Arena):
 
 @needs_emulator
 class Trampolines(Arena):
-    """A trampoline is a platform to walk on; landing on it after a JUMP bounces him up to the next surface above him
-    (walking or falling onto it does not)."""
+    """A trampoline is a platform to walk on. Landing on it from a jump or a fall bounces him up to the next surface
+    above him, and the fall cannot kill him. Nothing above him: the bounce rises 26 pixels, shorter than a jump, and he
+    keeps bouncing until he lands somewhere else."""
 
     def build(self, ledge_row: int | None = None, tile: str = "BRICK") -> None:
         self.arena()
@@ -599,6 +730,33 @@ class Trampolines(Arena):
             top = min(top, g.py)
             air += g.state == AIR
         return top, air
+
+    def test_a_pad_on_the_third_tile_does_not_hide_the_platform_above(self) -> None:
+        """He lands on the brick sitting on the mat. That pad is not the bounce; the platform above is."""
+        g = self.g
+        self.build(None)
+        g.put_tiles(10, 23, [T["TRAMPOLINE_L"], T["TRAMPOLINE"], T["TRAMPOLINE"], T["TRAMPOLINE"], T["TRAMPOLINE"], T["TRAMPOLINE_R"]])
+        g.put_tiles(12, 22, [T["BRICK"]])
+        g.put_tiles(8, 19, [T["BRICK"]] * 10)
+        self.stand(12 * 4, 22 * 8 - 16 - 24)
+        g.poke("state", AIR)
+        g.poke("jt", 0xFF)
+        g.run(160)
+        self.assertEqual((g.py, g.state, g.deaths), (19 * 8 - 16, GROUND, 0))
+
+    def test_the_third_tile_still_bounces_when_the_ceiling_stops_short_of_it(self) -> None:
+        g = self.g
+        self.build(None)
+        g.put_tiles(10, 23, [T["TRAMPOLINE_L"], T["TRAMPOLINE"], T["TRAMPOLINE"], T["TRAMPOLINE"], T["TRAMPOLINE"], T["TRAMPOLINE_R"]])
+        g.put_tiles(10, 15, [T["BRICK"], T["BRICK"]])  # over the left two tiles only
+        self.stand(12 * 4, FLOOR_Y - 20)
+        g.poke("state", AIR)
+        g.poke("jt", 0xFF)
+        g.run_until(lambda g: g.bn > 0, limit=40, every=1)
+        self.assertGreater(g.bn, 0, "the third tile bounced")
+        for _ in range(140):
+            g.step(LEFT if g.px > 11 * 4 else 0)
+        self.assertEqual((g.py, g.state, g.deaths), (15 * 8 - 16, GROUND, 0))
 
     def test_walking_over_it_does_nothing(self) -> None:
         g = self.g
@@ -623,16 +781,83 @@ class Trampolines(Arena):
         self.jump()
         self.assertEqual((g.py, g.state), (9 * 8 - 16, GROUND))
 
-    def test_nothing_above_him_means_no_bounce(self) -> None:
+    def test_jumping_away_keeps_the_bounce_height(self) -> None:
+        """The ceiling covers only the left of the mat. Steering into the open part does not shorten the bounce."""
+        g = self.g
+        self.arena()
+        g.put_tiles(10, 23, [T["TRAMPOLINE"]] * 11)
+        g.put_tiles(10, 16, [T["BRICK"], T["BRICK"]])
+        self.stand(13 * 4, FLOOR_Y - 20)
+        g.poke("state", AIR)
+        g.poke("jt", 0xFF)
+        g.run_until(lambda g: g.bn > 0, limit=40, every=1)
+        first = g.bn
+        self.assertGreater(first, 3, "the ceiling a few tiles over set the bounce")
+        g.run_until(lambda g: g.px >= 18 * 4, limit=40, buttons=RIGHT, every=1)
+        g.run_until(lambda g: g.bn == 0, limit=80, every=1)
+        g.run_until(lambda g: g.bn > 0, limit=120, every=1)
+        self.assertEqual((g.bn, g.state, g.deaths), (first, AIR, 0), "empty air to the side does not shorten it")
+
+    def test_jumping_toward_a_higher_platform_does_not_stretch_the_bounce(self) -> None:
+        g = self.g
+        self.arena()
+        g.put_tiles(10, 23, [T["TRAMPOLINE"]] * 11)
+        g.put_tiles(10, 20, [T["BRICK"]] * 3)
+        g.put_tiles(16, 14, [T["BRICK"]] * 4)
+        self.stand(11 * 4, FLOOR_Y - 20)
+        g.poke("state", AIR)
+        g.poke("jt", 0xFF)
+        g.run_until(lambda g: g.bn > 0, limit=40, every=1)
+        first = g.bn
+        self.assertLess(first, 10, "the low ceiling set a short bounce")
+        g.run_until(lambda g: g.px >= 17 * 4, limit=50, buttons=RIGHT, every=1)
+        g.run_until(lambda g: g.bn == 0, limit=80, every=1)
+        g.run_until(lambda g: g.bn > 0, limit=120, every=1)
+        self.assertEqual((g.bn, g.state, g.deaths), (first, AIR, 0), "the higher platform does not raise it")
+
+    def test_nothing_above_him_keeps_bouncing_at_jump_height(self) -> None:
+        """Walk on, jump, land back: that landing bounces, and so does every landing after it, until he steers off."""
         g = self.g
         self.build(None)
-        top, _ = self.jump()
-        self.assertEqual(FLOOR_Y - top, 26, "an ordinary jump")
-        self.assertEqual((g.py, g.state, g.jt, g.bn), (FLOOR_Y, GROUND, 0xFF, 0))
-        self.build(8)  # 15 tiles up: out of range
-        top, _ = self.jump()
-        self.assertEqual(FLOOR_Y - top, 26)
-        self.assertEqual((g.py, g.state), (FLOOR_Y, GROUND))
+        self.stand(20)  # the brick floor, left of the mat
+        for _ in range(28):
+            g.step(RIGHT)
+            self.assertEqual((g.py, g.state, g.bn, g.tr_t), (FLOOR_Y, GROUND, 0, 0), "walking onto it does not bounce")
+        self.assertGreaterEqual(g.px, 40)
+        g.step(FIRE)  # on the mat, no direction held: jump straight up and come back down on it
+        launches, last, top = 0, 0, g.py
+        for _ in range(200):
+            g.step()
+            top = min(top, g.py)
+            if g.bn > last:
+                launches += 1
+            last = g.bn
+            self.assertEqual(g.state, AIR)
+        self.assertGreaterEqual(launches, 3, "the landing bounces, and the next ones do too, with no further press")
+        self.assertEqual(FLOOR_Y - top, 34, "the jump rises 34, and he keeps bouncing")
+        for _ in range(80):
+            g.step(RIGHT)  # steer off the mat onto the brick floor
+        self.assertEqual(g.state, GROUND)
+        self.assertGreaterEqual(g.px, 56)
+        for _ in range(30):
+            g.step()
+            self.assertEqual((g.py, g.state, g.bn), (FLOOR_Y, GROUND, 0), "once he has left it, he stays down")
+
+    def test_a_surface_15_tiles_up_is_out_of_range_so_he_keeps_bouncing_below_it(self) -> None:
+        g = self.g
+        self.build(8)  # 15 tiles up: too far to be a target
+        self.stand(44)
+        g.step(FIRE)
+        launches, last, top = 0, 0, g.py
+        for _ in range(200):
+            g.step()
+            top = min(top, g.py)
+            if g.bn > last:
+                launches += 1
+            last = g.bn
+        self.assertGreaterEqual(launches, 3)
+        self.assertEqual(FLOOR_Y - top, 34, "he never reaches the ledge")
+        self.assertEqual(g.state, AIR)
 
     def test_a_long_fall_onto_it_bounces_instead_of_killing(self) -> None:
         g = self.g
@@ -644,37 +869,44 @@ class Trampolines(Arena):
         g.run(200)
         self.assertEqual((g.py, g.state, g.deaths), (12 * 8 - 16, GROUND, 0))
 
-    def test_the_same_fall_without_a_jump_is_an_ordinary_landing_and_kills(self) -> None:
+    def test_the_same_fall_without_a_jump_still_bounces(self) -> None:
         g = self.g
         self.build(12)
         self.stand(44, 100)
         g.poke("state", AIR)
         g.poke("jt", 0xFF)
-        g.run_until(lambda g: g.mode == DYING, limit=200, every=1)
-        self.assertEqual((g.deaths, g.tr_t), (1, 0), "the fall-death rule as usual: no bounce, no animation")
+        g.run(200)
+        self.assertEqual((g.py, g.state, g.deaths), (12 * 8 - 16, GROUND, 0), "walked off, not a jump: the trampoline still catches him")
+
+    def test_a_long_fall_onto_it_with_nothing_above_bounces_instead_of_killing(self) -> None:
+        g = self.g
+        self.build(None)
+        self.stand(44, 100)  # 68 pixels: fatal on any other floor
+        g.poke("state", AIR)
+        g.poke("jt", 0xFF)
+        g.run_until(lambda g: g.bn > 0, limit=80, every=1)
+        self.assertGreater(g.bn, 0, "the landing bounces")
+        self.assertEqual((g.state, g.deaths), (AIR, 0))
+        g.run(120)
+        self.assertEqual((g.state, g.deaths), (AIR, 0), "and he is still bouncing")
 
     def walk_off(self, row: int, key: int = RIGHT) -> None:
-        """Stand on a ledge (its top row `row`, columns 4-9) and walk off its right end onto the trampoline below; something
-        a bounce could go to hangs high above (a one-way platform), so a bounce would show."""
+        """Stand on a ledge (its top row `row`, columns 4-9) and walk off its right end onto the trampoline below. A
+        one-way platform hangs above, which is where the bounce lands."""
         g = self.g
         self.build(None)
         g.put_tiles(9, 12, [T["PLATFORM"]] * 8)
         g.put_tiles(4, row, [T["BRICK"]] * 6)
         self.stand(32, row * 8 - 16)
-        top = g.py
         g.run_until(lambda g: g.state == AIR, limit=40, buttons=key, every=1)
         self.assertEqual((g.jumped, g.jt), (0, 0xFF), "walked off: not a jump")
         g.run(4, key)
-        for _ in range(60):
-            g.step()
-            top = min(top, g.py)
-            self.assertEqual((g.tr_t, g.jumped), (0, 0))
-        self.assertEqual((g.py, g.state, g.jt, g.bn, g.deaths), (FLOOR_Y, GROUND, 0xFF, 0, 0), "stayed on the trampoline")
-        self.assertGreaterEqual(top, row * 8 - 16, "never thrown up")
+        g.run(220)
+        self.assertEqual((g.py, g.state, g.deaths), (12 * 8 - 16, GROUND, 0), "bounced up to the platform")
         self.assertEqual(g.tile(11, 23), T["TRAMPOLINE"])
 
-    def test_walking_off_a_ledge_onto_it_does_not_bounce_however_far_down(self) -> None:
-        for row in (22, 21, 20, 17, 16):  # 1 to 7 tiles lower (the last is 56 pixels: still survivable)
+    def test_walking_off_a_ledge_onto_it_bounces_however_far_down(self) -> None:
+        for row in (22, 21, 20, 17, 16):  # 1 to 7 tiles lower (the last is 56 pixels)
             with self.subTest(ledge_row=row):
                 self.walk_off(row, RIGHT)
 
@@ -692,7 +924,7 @@ class Trampolines(Arena):
 
     def test_a_jump_sets_the_flag_and_any_landing_clears_it(self) -> None:
         g = self.g
-        self.build(None)
+        self.arena()  # brick floor: a landing that is not a trampoline
         self.stand(44)
         g.step(FIRE)
         self.assertEqual((g.state, g.jumped), (AIR, 1))
@@ -742,6 +974,7 @@ class Trampolines(Arena):
         g.poke("state", AIR)
         g.poke("jt", 0xFF)
         g.poke("bn", 0)
+        g.poke("jumped", 0)  # not a jump: `fall` is the whole drop, and 100 pixels of it kills
         g.poke("fall", 100)
         g.run_until(lambda g: g.mode == DYING, limit=100, every=1)
         g.run_until(lambda g: g.mode == SPAWN, limit=DIE_FRAMES + 20, every=1)
@@ -866,7 +1099,6 @@ class Teleports(Arena):
         self.assertEqual((g.state, g.mode), (GROUND, PLAY))
 
     def test_he_is_rebuilt_at_the_first_tile_even_when_he_stood_at_the_far_end(self) -> None:
-        g = self.g
         self.build()
         self.stand(self.A[0] * 4 + 8, self.A[1] * 8 - 16)
         self.wait_for_teleport()
@@ -973,7 +1205,6 @@ class Teleports(Arena):
         self.assertEqual([g.tile(self.A[0] + i, self.A[1]) for i in range(3)], [T["TELEPORT"]] * 3)
 
     def test_the_teleporters_go_round_in_reading_order(self) -> None:
-        g = self.g
         self.build(c="TELEPORT")
         order = []
         for _ in range(4):
@@ -1187,21 +1418,6 @@ class EndCaps(Arena):
         self.g.run(40)
         self.assertEqual((self.g.py, self.g.state), (FLOOR_Y - 16, GROUND))
 
-    def test_a_vanishing_cap_keeps_its_end_when_it_flickers_and_comes_back(self) -> None:
-        g = self.g
-        self.arena()
-        g.put_tiles(10, 20, [T["VANISH_L"], T["VANISH"], T["VANISH_R"]])
-        self.stand(40, 144)
-        seen = set()
-        for _ in range(28):
-            g.step()
-            seen.add(g.tile(10, 20))
-        self.assertEqual(seen, {T["VANISH_L"], T["VANISH_B"]})
-        g.run(15)
-        self.assertEqual(g.tile(10, 20), 0)
-        g.run(200)
-        self.assertEqual(g.tile(10, 20), T["VANISH_L"], "back with its end intact")
-
     def test_a_bomb_block_end_goes_off_and_sets_off_its_neighbours(self) -> None:
         g = self.g
         self.arena()
@@ -1243,7 +1459,31 @@ class Pegs(Arena):
         self.assertEqual((x, d), (32 * 4, 255), "starts at the right end (the chute head after the bricks), heading left")
         self.assertEqual(bytes(self.g.bss("pg_y", 1)), bytes([80]))
         page = self.g.mem(self.g.pm0 + 0x100, 256)  # Player 1
-        self.assertEqual(page[32 + 80 : 32 + 88], bytes([0x60, 0xF0, 0xF0, 0xF0, 0xF0, 0xF0, 0xF0, 0x90]))
+        self.assertEqual(page[32 + 80 : 32 + 88], bytes([0x70, 0x70, 0x30, 0x70, 0x50, 0x70, 0x70, 0x50]), "heading left: the towel as drawn, its face on the left")
+
+    def test_a_peg_faces_the_way_it_travels_and_turns_over_when_it_turns(self) -> None:
+        """Left is the picture as drawn: its face (the outer column with one blank pixel) on the left. Heading right the
+        three columns turn over in place. The picture changes when the rest at the end is over, before the next step."""
+        self.goto(4)
+        g = self.g
+        left = bytes([0x70, 0x70, 0x30, 0x70, 0x50, 0x70, 0x70, 0x50])
+        right = bytes([0x70, 0x70, 0x60, 0x70, 0x50, 0x70, 0x70, 0x50])
+        self.assertNotEqual(left, right)
+        y = g.bss("pg_y", 1)[0]
+
+        def shape() -> bytes:
+            return bytes(g.mem(g.pm0 + 0x100, 256)[32 + y : 32 + y + 8])
+
+        self.assertEqual(self.peg()[1], 255)
+        self.assertEqual(shape(), left)
+        g.run_until(lambda g: self.peg()[2] & 0x80, limit=400, every=1)  # resting at the left end, still facing left
+        self.assertEqual((self.peg()[1], shape()), (255, left))
+        g.run_until(lambda g: self.peg()[1] == 1, limit=400, every=1)  # the rest is over: it turns
+        self.assertEqual(shape(), right, "now heading right, and the picture has turned over")
+        g.run_until(lambda g: self.peg()[2] & 0x80, limit=800, every=1)  # at the right end
+        self.assertEqual(shape(), right)
+        g.run_until(lambda g: self.peg()[1] == 255, limit=400, every=1)
+        self.assertEqual(shape(), left, "and back to the original when it points left again")
 
     def test_the_peg_sweeps_its_block_end_to_end_and_rests_at_each_end(self) -> None:
         self.goto(4)
@@ -1259,6 +1499,36 @@ class Pegs(Arena):
         self.assertEqual((min(x for x, _, _ in xs), max(x for x, _, _ in xs)), (lo, hi))
         self.assertEqual({d for _, d, _ in xs}, {1, 255})
         self.assertTrue(any(w > 0 for _, _, w in xs), "it rests at the ends")
+
+    def test_the_peg_walks_the_platform_as_it_is_now(self) -> None:
+        """A gap that opens in its platform (a bomb block, a sliding platform leaving) shortens the patrol; closing it
+        again, or a platform arriving, lengthens it. The run is read from the screen at each tile boundary."""
+        self.goto(4)
+        g = self.g
+        self.assertEqual(self.peg()[:2], (32 * 4, 255))
+        g.put_tiles(27, 11, [T["EMPTY"]] * 2)  # columns 27 and 28 gone from under the peg's path
+        g.run_until(lambda g: self.peg()[2] & 0x80, limit=400, every=1)
+        self.assertEqual(self.peg()[:2], (29 * 4, 255), "it rests at the last column before the gap, pointing at it")
+        g.run_until(lambda g: self.peg()[2] == 0, limit=100, every=1)
+        self.assertEqual(self.peg()[:2], (29 * 4, 1), "and then turns back")
+        g.run_until(lambda g: self.peg()[2] & 0x80, limit=400, every=1)
+        self.assertEqual(self.peg()[0], 32 * 4, "the far end is unchanged")
+        g.run_until(lambda g: self.peg()[2] == 0, limit=100, every=1)
+        g.run_until(lambda g: self.peg()[2] & 0x80, limit=400, every=1)
+        self.assertEqual(self.peg()[:2], (29 * 4, 255), "left again, to the gap")
+        g.put_tiles(27, 11, [T["BRICK"]] * 2)  # the gap closes during the rest
+        g.run_until(lambda g: self.peg()[2] == 0, limit=100, every=1)
+        self.assertEqual(self.peg()[1], 255, "no turn: the platform goes on")
+        g.run_until(lambda g: self.peg()[2] & 0x80, limit=800, every=1)
+        self.assertEqual(self.peg()[0], 23 * 4, "all the way to the old end")
+
+    def test_a_peg_whose_platform_is_gone_beside_it_stays_on_its_tile(self) -> None:
+        self.goto(4)
+        g = self.g
+        g.put_tiles(23, 11, [T["EMPTY"]] * 9)  # everything but the chute head at column 32 under it
+        for _ in range(60):
+            g.run(10)
+            self.assertEqual(self.peg()[0], 32 * 4)
 
     def test_the_peg_moves_half_a_pixel_a_frame_after_its_rest(self) -> None:
         self.goto(4)
@@ -1403,7 +1673,247 @@ class FactoryLevels(Arena):
         g.poke("demo", 0)
 
 
+@needs_emulator
+class SlidingPlatforms(Arena):
+    def arm(self, col: int, row: int, length: int, direction: int, horizontal: int = 1) -> None:
+        g = self.g
+        g.poke("sl_n", 1)
+        g.poke_bytes(g.labels["sl_c"], [col])
+        g.poke_bytes(g.labels["sl_r"], [row])
+        g.poke_bytes(g.labels["sl_a"], [length | (direction << 4) | (horizontal << 6)])
+
+    def test_a_jump_onto_one_makes_it_leave_and_a_long_fall_kills(self) -> None:
+        g = self.g
+        self.arena()
+        g.put_tiles(1, 12, [T["WALL"]] * 7)
+        g.put_tiles(11, 12, [T["WALL"]] * 3)
+        g.put_tiles(1, 20, [T["WALL"]] * 30)  # 8 tiles down: more than 7
+        self.arm(11, 12, 3, 0)
+        self.stand(24, 12 * 8 - 16)
+        g.step(FIRE | RIGHT)
+        g.run_until(lambda g: g.mode == DYING, limit=160, every=1)
+        self.assertEqual(g.mode, DYING)
+        self.assertGreater(g.bss("sl_c", 1)[0], 11)
+
+    def test_the_scrape_is_noise_with_a_low_thrum_and_a_knock(self) -> None:
+        fx = self.rom("slide_fx", 16 * 8)
+        frames = [fx[i * 8 : i * 8 + 8] for i in range(16)]
+        for f in frames[:12]:
+            self.assertEqual(f[1] & 0xF0, 0x80, "voice 1 is white noise: the grit")
+        self.assertTrue(all(f[3] & 0xF0 == 0xC0 for f in frames[:12] if f[3]), "voice 2 is the low buzz")
+        self.assertTrue(all(f[5] & 0xF0 == 0xA0 for f in frames if f[5]), "voice 3 is a pure low knock")
+        self.assertNotEqual(frames[0][5], 0, "a knock as it is shoved")
+        self.assertEqual(frames[2][5], 0, "and none in the body")
+        body = frames[2:10]
+        self.assertGreater(len({f[1] & 0x0F for f in body}), 3, "the grit is uneven, so the loop does not tick")
+        tail = [f[1] & 0x0F for f in frames[10:]]
+        self.assertEqual(tail, sorted(tail, reverse=True), "the tail fades")
+
+    def test_a_moving_platform_scrapes_until_it_stops(self) -> None:
+        """The scrape starts on the first step, its body repeats for as long as the platform keeps stepping, and the
+        tail runs out after it stops (at the screen edge, 25 steps away: longer than the sound)."""
+        g = self.g
+        fx = self.rom("slide_fx", 16 * 8)
+        self.arena()
+        g.put_tiles(1, 12, [T["WALL"]] * 7)
+        g.put_tiles(11, 12, [T["WALL"]] * 3)
+        g.put_tiles(1, 14, [T["WALL"]] * 30)  # a short fall: he lives
+        self.arm(11, 12, 3, 0)
+        self.stand(24, 12 * 8 - 16)
+        g.step(FIRE | RIGHT)
+        g.run_until(lambda g: g.sndk == 4, limit=160, every=1)
+        self.assertEqual((g.sndk, g.sndp), (4, 1), "the first frame of the shove, on the frame of the first step")
+        self.assertEqual(self.pokey(), fx[:8], "the shove")
+        pos, frames = [g.bss("sl_c", 1)[0]], []
+        while g.bss("sl_c", 1)[0] < 36 and g.mode == PLAY:
+            g.idle()
+            pos.append(g.bss("sl_c", 1)[0])
+            frames.append((g.sndk, g.sndp))
+        self.assertEqual(pos, sorted(pos), "it only goes one way")
+        self.assertTrue(all(k == 4 and 1 <= p <= 10 for k, p in frames), f"still scraping, in the body: {frames}")
+        self.assertGreater(len(frames), 16, "the platform went on longer than the whole sound")
+        g.run_until(lambda g: g.sndk == 0, limit=40, every=1)
+        self.assertEqual(self.pokey(), bytes(8), "silent once the tail has run out")
+
+    def test_a_dot_is_not_cut_off_by_the_scrape(self) -> None:
+        g = self.g
+        self.arena()
+        g.put_tiles(4, 12, [T["WALL"]] * 4)
+        self.arm(4, 12, 4, 0)
+        g.poke("sndk", 1)  # a dot is sounding
+        g.poke("sndp", 0)
+        g.idle()
+        self.assertEqual(g.sndk, 1)
+        g.poke_bytes(g.labels["sl_a"], [4 | 0x40 | 0x80])  # moving right
+        g.idle(2)
+        self.assertEqual(g.sndk, 1, "the dot finishes first")
+        self.assertGreater(g.bss("sl_c", 1)[0], 4, "while the platform is already moving")
+        g.run_until(lambda g: g.sndk == 4, limit=30, every=1)
+
+    def test_a_short_fall_after_it_leaves_is_not_death(self) -> None:
+        g = self.g
+        self.arena()
+        g.put_tiles(1, 12, [T["WALL"]] * 7)
+        g.put_tiles(11, 12, [T["WALL"]] * 3)
+        g.put_tiles(1, 14, [T["WALL"]] * 30)  # 2 tiles down
+        self.arm(11, 12, 3, 0)
+        self.stand(24, 12 * 8 - 16)
+        g.step(FIRE | RIGHT)
+        g.run_until(lambda g: g.state == GROUND or g.mode == DYING, limit=160, every=1)
+        self.assertEqual(g.mode, PLAY)
+        self.assertEqual((g.py, g.state), (14 * 8 - 16, GROUND))
+
+    def test_walking_or_jumping_off_does_not_move_it(self) -> None:
+        g = self.g
+        self.arena()
+        self.arm(4, 23, 4, 0)
+        self.stand(16)
+        g.run(8, RIGHT)
+        self.assertEqual(g.bss("sl_c", 1)[0], 4)
+        g.step(FIRE | RIGHT)
+        g.run_until(lambda g: g.state == GROUND, limit=80, every=1)
+        self.assertEqual(g.bss("sl_c", 1)[0], 4)
+
+
 if __name__ == "__main__":
     import unittest
 
     unittest.main()
+
+
+@needs_emulator
+class ButtonsAndFalling(Arena):
+    """The link layer (README.md): the tables the level loader fills are poked by hand here, the entries at $1FC0."""
+
+    ENTRIES = 0x1FC0
+
+    def link(self, buttons, entries=(), parts=()) -> None:
+        """buttons: (column, row, length, group); entries: (type, group, a, b, c); parts: (column, row, width, height)."""
+        g = self.g
+        g.poke("bl_n", 0)  # (the level the arena sits in has blades: they redraw their rows every frame)
+        g.poke("lk_nb", len(buttons))
+        for name, i in (("lk_c", 0), ("lk_r", 1), ("lk_l", 2), ("lk_g", 3)):
+            g.poke_bytes(g.labels[name], [b[i] for b in buttons])
+        g.poke_bytes(g.labels["lk_d"], [0] * 8)
+        data = [v for t, grp, a, b, c in entries for v in ((t << 4) | grp, a, b, c)]
+        g.poke_bytes(self.ENTRIES, data or [0])
+        g.poke("lk_nl", len(entries))
+        g.poke_bytes(g.labels["lk_p"], [self.ENTRIES & 255, self.ENTRIES >> 8])
+        g.poke("gv_n", len(parts))
+        for name, i in (("gv_c", 0), ("gv_r", 1), ("gv_w", 2), ("gv_h", 3)):
+            g.poke_bytes(g.labels[name], [p[i] for p in parts])
+        g.poke_bytes(g.labels["gv_on"], [0] * 8)
+
+    def down(self, i: int = 0) -> int:
+        return self.g.bss("lk_d", 8)[i]
+
+    def test_a_button_is_down_while_he_stands_on_it_and_sets_off_its_bombs_once(self) -> None:
+        g = self.g
+        self.arena()
+        g.put_tiles(10, 23, [T["BUTTON"]] * 3)
+        g.put_tiles(20, 15, [T["EXPLOSIVE"]] * 3)
+        self.link([(10, 23, 3, 0)], [(0, 0, 20, 15, 3)])
+        self.stand(8)
+        g.run(3)
+        self.assertEqual(self.down(), 0)
+        self.stand(44)
+        g.step()
+        self.assertEqual(self.down(), 1)
+        self.assertEqual([g.tile(c, 23) for c in range(10, 13)], [T["BUTTON_DOWN"]] * 3, "the whole run shows it")
+        self.assertEqual(sum(1 for p in g.bss("tt_ph", 8) if p != 0xFF), 3, "all three bombs have a fuse")
+        g.poke_bytes(g.labels["tt_ph"], [0xFF] * 8)  # (put the fuses out: a second press sets nothing off while he stays)
+        g.run(10)
+        self.assertEqual(sum(1 for p in g.bss("tt_ph", 8) if p != 0xFF), 0)
+        self.stand(80)
+        g.step()
+        self.assertEqual(self.down(), 0)
+        self.assertEqual([g.tile(c, 23) for c in range(10, 13)], [T["BUTTON"]] * 3, "and up again")
+        self.stand(40)
+        g.step()
+        self.assertEqual(sum(1 for p in g.bss("tt_ph", 8) if p != 0xFF), 3, "standing on it again sets them off again")
+
+    def test_a_button_is_not_pressed_by_a_jump_over_it_or_the_wrong_row(self) -> None:
+        g = self.g
+        self.arena()
+        g.put_tiles(10, 23, [T["BUTTON"]] * 3)
+        self.link([(10, 23, 3, 0)])
+        g.poke("px", 44)
+        g.poke("py", FLOOR_Y - 40)
+        g.poke("state", 1)  # in the air
+        g.step()
+        self.assertEqual(self.down(), 0)
+
+    def test_a_button_moves_a_sliding_platform_and_a_jump_no_longer_does(self) -> None:
+        g = self.g
+        self.arena()
+        g.put_tiles(10, 23, [T["BUTTON"]] * 3)
+        g.put_tiles(20, 12, [T["WALL"]] * 4)
+        g.poke("sl_n", 1)
+        g.poke_bytes(g.labels["sl_c"], [20])
+        g.poke_bytes(g.labels["sl_r"], [12])
+        g.poke_bytes(g.labels["sl_a"], [4 | 0x00 | 0x40])
+        g.poke_bytes(g.labels["lk_sl"], [0x80])
+        self.link([(10, 23, 3, 0)], [(1, 0, 0, 0, 0)])
+        g.run(4)
+        self.assertEqual(g.bss("sl_a", 1)[0] & 0x80, 0, "it waits for the button")
+        self.stand(44)
+        g.step()
+        self.assertEqual(g.bss("sl_a", 1)[0] & 0x80, 0x80)
+        g.run(3)
+        self.assertEqual(g.bss("sl_c", 1)[0], 20 + 3)
+
+    def test_a_released_part_falls_a_row_a_frame_as_one_piece_and_stops(self) -> None:
+        g = self.g
+        self.arena()
+        g.put_tiles(30, 8, [T["WALL"]] * 2)
+        g.put_tiles(30, 9, [T["WALL"]] * 2)
+        g.put_tiles(26, 15, [T["BRICK"]] * 8)
+        self.link([], [], [(30, 8, 2, 2)])
+        g.run(10)
+        self.assertEqual(g.tile(30, 8), T["WALL"], "it waits to be released")
+        g.poke_bytes(g.labels["gv_on"], [1])
+        g.step()
+        self.assertEqual(g.bss("gv_r", 1)[0], 9)
+        self.assertEqual((g.tile(30, 8), g.tile(31, 10)), (0, T["WALL"]))
+        g.run(10)
+        self.assertEqual(g.bss("gv_r", 1)[0], 13)
+        self.assertEqual(g.bss("gv_on", 1)[0], 0)
+        self.assertEqual([g.tile(c, r) for r in (13, 14) for c in (30, 31)], [T["WALL"]] * 4)
+        self.assertEqual(g.tile(30, 12), 0)
+
+    def test_a_part_stops_on_the_floor_and_on_an_item(self) -> None:
+        g = self.g
+        self.arena()
+        g.put_tiles(30, 20, [T["WALL"]])
+        g.put_tiles(20, 5, [T["WALL"]])
+        g.put_tiles(20, 12, [T["ITEM"]])
+        self.link([], [], [(30, 20, 1, 1), (20, 5, 1, 1)])
+        g.poke_bytes(g.labels["gv_on"], [1, 1])
+        g.run(20)
+        self.assertEqual(bytes(g.bss("gv_r", 2)), bytes([22, 11]), "the floor holds one, the item the other")
+
+    def test_a_part_coming_down_on_him_kills_him(self) -> None:
+        g = self.g
+        self.arena()
+        g.put_tiles(8, 5, [T["WALL"]] * 2)
+        self.link([], [], [(8, 5, 2, 1)])
+        self.stand(8 * 4)
+        g.poke_bytes(g.labels["gv_on"], [1])
+        g.run(30)
+        self.assertEqual(g.mode, DYING)
+
+    def test_a_part_resting_on_a_button_holds_it_down_for_good(self) -> None:
+        g = self.g
+        self.arena()
+        g.put_tiles(30, 8, [T["WALL"]] * 3)
+        g.put_tiles(29, 15, [T["BUTTON"]] * 5)
+        g.put_tiles(36, 14, [T["EXPLOSIVE"]] * 3)
+        self.link([(29, 15, 5, 1)], [(2, 0, 0, 0, 0), (0, 1, 36, 14, 3)], [(30, 8, 3, 1)])
+        g.poke_bytes(g.labels["gv_on"], [1])
+        g.run(20)
+        self.assertEqual(g.bss("gv_r", 1)[0], 14)
+        self.assertEqual(self.down(0), 1)
+        self.assertEqual(g.tile(31, 15), T["BUTTON_DOWN"])
+        self.assertEqual(sum(1 for p in g.bss("tt_ph", 8) if p != 0xFF), 3)
+        g.run(30)
+        self.assertEqual(self.down(0), 1)

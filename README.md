@@ -167,7 +167,7 @@ In the emulator: F5 warm reset, F9 quit.
 | `assets/palette.txt` | The row hues, grey, white, ice blue, score row and background colours as Atari colour bytes, and Mr. Bubble's `player` and `eyes` colours (his third colour is `ice`). Generates `src/gen/palette.inc` (`PAL_PLAYER`, `PAL_EYES`, `PAL_ICE`); the editor gets them through `/api/tiles`. |
 | `assets/font.txt` | 3x5 text font (A-Z, 0-9, `- ! ? :`). Ids: digits 16-25, letters 32-57, others from 58. |
 | `assets/sprites.txt` | Mr. Bubble's 13 frames (8x16): stand (front, looking right, looking left), lean right and left, squash (front, right, left), stretch (front, right, left) and two pop frames. `#` is body (Player 0, pink), `e` is an eye (Player 3, white, shown only where the body has no pixel), `o` is the third colour (the four missiles as a fifth sprite, behind both, so it shows through their holes; any single pixel: the pupils and the grin). `.` is nothing. |
-| `assets/levels/*.txt` | 40x24 maps, played in name order. `#` platform, `W` wall, `H` ladder, `*` item, `^` spike, `D` exit door, `@` start, `p` peg, plus the factory parts below. Row 0 is the score row. |
+| `assets/levels/*.txt` | 40x24 maps, played in name order. `#` platform, `W` wall, `H` ladder, `*` item, `^` spike, `D` exit door, `@` start, `p` peg, `q` laser peg, `r` `l` `u` `d` sliding platforms, plus the factory parts below. Row 0 is the score row. |
 | `assets/splash.txt` | The title picture: 160x176 pixels, one character `0`-`3` per pixel (ANTIC mode E, four colours), editable by hand. Generates `src/gen/splash.inc`. `assets/splash-source.webp` is the picture it was made from. |
 | `tools/make_splash.py` | One-off converter (needs Pillow, not part of the build) from a picture to `assets/splash.txt`, plus `--show` to draw a preview PNG of a `splash.txt` (no Pillow). |
 | `assets/screens/*.txt` | Full-screen text maps (`title`, `gameover`). Letters/digits come from the font; a lowercase letter is the same glyph in the second text colour; `#` `*` `^` are tiles. Comments start with `#!`. |
@@ -178,7 +178,7 @@ In the emulator: F5 warm reset, F9 quit.
 | `tools/levelcheck.py` | Static reachability check for maps (`task check-levels`). |
 | `tools/render_level.py` | Draws a compiled level (end caps and all) to a PNG: `python3 tools/render_level.py assets/levels/level4.txt out.png --scale 7`. |
 | `tools/editor_server.py` | The small local web server behind the level and sprite editors: serves `web/`, reads and writes `assets/levels/`, `assets/sprites.txt` and Mr. Bubble's colours in `assets/palette.txt`. |
-| `web/` | The level editor (plain ES modules, no build step): `editor.js` (the page), `model.js` (level text and compiling), `engine.js` (the game's rules in JavaScript, for test play), `render.js`, `palette.js`. The sprite editor is `sprites.html` + `sprites.js` (the page) and `spritemodel.js` (parsing, writing, undo, the preview cycles). |
+| `web/` | The level editor (plain ES modules, no build step): `editor.mjs` (the page), `model.mjs` (level text and compiling), `engine.js` (the game's rules in JavaScript, for test play), `render.js`, `palette.js`. The sprite editor is `sprites.html` + `sprites.js` (the page) and `spritemodel.js` (parsing, writing, undo, the preview cycles). |
 | `tests/` | `test_assets.py` (asset validation, tile flags, end caps, pegs), `test_game.py` (plays the real 6502 code), `test_factory.py` (each factory part and its end caps), `test_levelcheck.py`, `test_editor_server.py` (levels and sprites), `test_engine.py` (the editor's engine against the game in the emulator), `test_js.py` + `tests/js/` (node tests of the editor code). |
 
 ## Factory parts
@@ -191,19 +191,57 @@ through it and can stand on it (a jump still rises through it: see "Jumping").
 | `#` | brick | solid |
 | `=` | platform | one-way: jump up through it, land on top, walk through it at body height |
 | `S` | stair | a thin ledge (the top 3 pixel rows of the tile). Not solid: walk past it, or jump up through it and land on top; a flight of them is climbed by jumping |
-| `\` | chute down | a vertical lift: walk into it (it replaces a gap in the floor) and it carries you down to the end of its column, joystick ignored. Not solid, nothing stands on it, you pass through it in the air (see "Chutes") |
-| `/` | chute up | the same, upwards: it carries you to its top and you hop out onto the platform beside it. Its screw thread turns upwards |
+| `\` | chute down | a vertical lift: walk into it and it carries you to the end of its column. You cannot leave it early. The fall after that end still kills if it is more than 7 tiles. Not solid, nothing stands on it, you pass through it in the air (see "Chutes") |
+| `/` | chute up | press up while you are on it and it carries you to its top, then you hop out onto the platform beside it. Walking onto it without pressing up is just a walk along the platform. Its screw thread turns upwards |
 | `{` `<` `(` | belt, left | slow (half a pixel a frame), normal (1), fast (2). Drifts you whether or not you walk. Walking with it adds its speed to yours; walking against it, it pulls at you only 3/8 as hard, so you can always walk onto it and along it, slowly (a normal belt costs you 3/8 of a pixel a frame, a fast one 3/4) |
 | `}` `>` `)` | belt, right | the same, to the right |
 | `[` `]` | accelerating belt, left / right | starts slow, gains speed every few frames up to fast, resets when you step off |
 | `~` | ice | solid; you speed up slowly, turn round slowly and slide a long way after letting go |
 | `o` | roller | solid; the same idea as ice with quicker grip, so you stop sooner. The longer the run of rollers under your feet, the harder it grips: it speeds you up by as many 1/16 pixels a frame as it is tiles long, up to 8 (a 1-tile roller is slower to get going than ice, an 8-tile one is almost instant) |
-| `T` | trampoline | solid, like a platform, with no dots: walking over it or standing on it does nothing. Land on it from a JUMP (not from walking or falling off an edge) and it bounces you straight back up, no button needed, just high enough to land on the next surface above you (see "Trampolines"). Nothing above you in range, or no jump: no bounce, an ordinary landing |
+| `T` | trampoline | solid, like a platform, with no dots: walking over it or standing on it does nothing. Land on it from a jump or a fall (from any height) and it bounces you straight back up, no button needed, just high enough to land on the next surface above you (see "Trampolines"). Nothing above you in range: it keeps bouncing you at jump height until you land somewhere else, and the fall still cannot kill you |
 | `Z` | teleport | solid, no dots. Tiles of it that touch (sides or above and below) are **one** teleporter. Stand on it (feet on the top of any of its tiles, walking along it counts) for 1 second and you are pixelated away and rebuilt at the next teleporter (see "Teleports") |
 | `z` | one-use teleport | the same, but once you have gone from it, all of it turns into a plain platform for good. Still a destination while unused |
 | `X` | bomb block | step on it and it flashes for about 0.9 seconds, then explodes. The blast kills you if your feet are within one tile either side and between two tiles above the block and its bottom edge (so a bomb going off over your head, or beside your knees, does nothing), and sets off bomb blocks next to it. The block is gone afterwards |
-| `v` | vanishing block | step on it and it flickers for about 0.6 seconds, then goes (you fall); it comes back after about 3.6 seconds, waiting until you are out of the way |
-| `p` | peg | not a tile: marks where a peg starts. It sits on the platform under it and sweeps the whole platform there (see below), pausing at each end, at half a pixel a frame. It pushes you along ahead of it, all the way to the end of the platform and off it, if it is beside your feet; jump over it. A peg on a block above you does not touch you. At most 2 per map, each needs a platform at least 2 tiles wide |
+| `v` | vanishing block | step on it and it flickers for about 0.6 seconds, then goes (you fall); it comes back after about 3.6 seconds, waiting until you are out of the way. Square ends: it gave up its end caps for the button's glyphs |
+| `B` | blades | one hazard, always 7 tiles, not solid. The wedges sit open for 2 seconds, then each point walks in (two pixels every tenth of a second) until they meet, and walks back out (a cycle is 3.1 seconds). Touching either blade kills. Open, there are five tiles between the end wedges, room to fall straight through; a fall through a hazard (one in his column, in a row between where the fall began and where he lands) is a safe landing from any height. Put the run in the row he walks through, above a floor. A digit `0`-`7` in the middle (fourth) tile delays that blade by that many half-seconds after the first blade in the level (top to bottom, then left to right). No digit, and it keeps the first blade's time. In the editor, `[` and `]` on a blade set the digit |
+| `p` | peg | not a tile: marks where a peg starts. It sits on the platform under it and sweeps the whole platform there (see below), pausing at each end, at half a pixel a frame. The picture faces the way it is going: its face is the outer column with the one blank pixel, on the left going left and on the right going right, and it turns over in place at each end. It pushes you along ahead of it, all the way to the end of the platform and off it, if it is beside your feet; jump over it. A peg on a block above you does not touch you. The platform is read as it is at the moment: when a bomb or vanishing block goes, or a sliding platform moves away, the patrol shortens to the platform that is left (a gap ends it like a wall), and when one slides up to it the patrol grows. A peg left with one tile turns on the spot. At most 2 pegs of either kind per map, each needs a platform at least 2 tiles wide at the start |
+| `q` | laser peg | the same patrol and the same push, drawn blue, and the picture faces the way it is going (the towel stays in its own cell, and its right three columns turn over while it moves right). While it is moving toward you and your body crosses any of its eight lines, a red bolt leaves the third pixel row of the sprite and runs that way until it hits any playfield tile. The bolt lasts a fifth of a second, and it does not fire again until you leave that line or the peg stops coming at you. Touching the bolt kills |
+| `r` `l` `u` `d` | sliding platform | looks like a normal brick platform. When a jump is on the way down, within two tiles of its top and about to cross it, the whole run steps one tile a frame: `r` right, `l` left, `u` up, `d` down. A line of the same character is one platform. Walking on it, or jumping off it, leaves it where it is. Once it has moved, the landing is gone, and a fall of more than 7 tiles is death the same as any other fall. At most 8 per level, each at most 15 tiles. It stops at another tile or the screen edge |
+| `_` | button | solid, any length. Standing on it (feet on its top, any tile of the run) or a falling part resting on it pushes it down, and it sets off whatever it is linked to (see "Buttons and falling parts"). It is the same thing for every tile of the run |
+
+### Buttons and falling parts
+
+A **button** is a run of `_` tiles of any length. It does nothing on its own: a second grid, the **link layer**, says what it
+sets off. The level file is the 24 map rows and then, only when something is linked, a line `links:` and 24 more rows of 40
+characters from `.12345678ABCDEFGH`, with the same size as the map:
+
+- A digit `1`-`8` over a button tile puts that run in that group (a run is split wherever the group changes).
+- The same digit over a bomb block (`X`), a vanishing block (`v`) or a sliding platform (`r` `l` `u` `d`) means that group
+  sets it off: a bomb or vanishing **run** (touching ones in a row, one length) is lit tile by tile as if you had stepped on
+  it, and a **sliding platform** steps away as a whole. A slide a button controls is the button's: a jump no longer moves it.
+- A letter `A`-`H` over tiles marks a **falling part** released by group `1`-`8` (`A` is group 1). Each part (the 4-connected
+  tiles of one letter) must be a full rectangle of tiles that can fall: platforms, thin platforms, walls, ice, rollers,
+  belts, spikes, ladders and steps (not on the score row). Nothing else in the map is linked: a letter over a bomb, a door or
+  an empty cell is refused.
+
+A button is **down** while you stand on it (feet on its top row) or a falling part rests on it (the part's bottom row is
+the row above the button and they overlap in columns). It fires its group on the step that takes it from up to down, and
+every time you step on again. A falling part that lands on a button keeps it down for good; you must step off one you stand on, so a button
+the part has not hit comes up when you leave. The whole run is redrawn as the pressed frame (`BUTTON_DOWN`, never
+placed in a map) while it is down.
+
+A **falling part** waits until a button of its group is pressed. Then the whole rectangle drops one row a frame, as a sliding
+platform steps, while every cell under it is empty (it falls through nothing: an item, a tile or the floor stops
+it). It stays where it lands. If it comes down on you (its rectangle overlaps your body) you die. A part dropped off the
+screen's bottom row stops at the bottom.
+
+Limits: 8 buttons, 24 link entries (a bomb or vanish run, or a slide, or a part, is one each), 8 falling parts, and the
+game keeps only 8 bomb or vanishing blocks lit at once, so a very long bomb run set off by a button lights its first eight tiles
+and leaves the rest. Editor: draw a button (the palette's *Buttons and falling* group, or the stamp). The editor gives it the next free
+group and asks what it sets off: click a bomb block, a vanishing block or a sliding platform, or drag a box over blocks to make
+them fall (click the same thing again to unlink it). `Enter` or `Esc` finishes; the *link* tool in the palette re-opens a button.
+Linked cells are tinted by group, with the digit on what is set off and a down arrow with the digit on what falls. The checks
+warn about a button with no group, one that sets nothing off, and a group nothing is set by.
 
 ### End caps
 
@@ -221,16 +259,15 @@ they were built with, so the gap's edges look unchanged until it returns.
 Chutes are vertical lifts, one tile wide, in two kinds: `\` is the **down chute** (`SLIDE_R`, "Chute down" in the editor) and
 `/` is the **up chute** (`SLIDE_L`, "Chute up"). They are not solid, not one-way and not a surface: nothing stands on them,
 and in the air (a jump, a fall) you pass straight through them. They only catch you when you are *walking* (the ground
-state) into one: a chute tile at the middle of your body column (`px+2`) at your body rows (`py+8` or `py+15`), or directly
-under your feet (`py+16`, a chute that fills a gap in the floor). Once caught you are locked in (`S_RIDE`, joystick
+state) into one. A **down** chute catches you from under your feet (`py+16`, a chute that fills a gap in the floor). At your body rows alone (it stands on the floor you walk on) it has nowhere to take you, so you walk through it. An **up** chute does not grab you as you walk: it is a walk along the platform unless you are holding up while you are on the chute tile (your body rows, or the tile under your feet), and only then does it carry you. Once caught you are locked in (`S_RIDE`, joystick
 ignored, he stands facing the way he last went and does not turn) and snapped to the tile column (`(px+2) & $FC`), and
 carried 2 pixels a frame to the end of the column:
 
 - **Down**: `py += 2` while a chute is under your feet. Below the last tile you are released into normal physics (`S_AIR`,
-  `fall` = 0) and land on whatever is there, or keep falling. The ride starts in the floor (a platform whose gap the chute
+  `fall` = 0) and land on whatever is there, or keep falling. You cannot step off or jump out before that end. The chute itself does not count as a fall: the 7 tiles start when it ends, so a landing within 7 tiles of the last tile is safe and a longer drop after it kills. The ride starts in the floor (a platform whose gap the chute
   fills, with room to land below the last tile): a down chute caught from its body rows alone (it stands on the floor you
   walk on) has nowhere to take you, so it is simply walked through rather than snapping you back every frame.
-- **Up**: `py -= 2` while a chute is at your feet row. When your feet are level with the top of the top tile you hop out
+- **Up**: only when you press up while you are on the chute. Then `py -= 2` while a chute is at your feet row. When your feet are level with the top of the top tile you hop out
   in the direction you faced (a short jump from the jump table, `HOP_JT`, with 4 pixels of forced sideways drift,
   `HOP_FRAMES`) and land on the platform beside the top, so put a platform level with the top tile.
 
@@ -255,20 +292,23 @@ changing the art in `tiles.txt` is all it takes); `web/render.js` (`chuteFrame(h
 ### Trampolines
 
 A trampoline (`T`, `TRAMPOLINE`) is a solid platform whose middle tiles are just the mat (a two line thick rubber band at the top of the tile, nothing below) and whose end caps are the posts it is anchored to, with the spring legs (ids 26-29: the tile and its three end caps; no dot version, so no dots). Walking, standing and jumping off it are as on any platform. The
-bounce happens on the air-to-ground transition (`try_bounce` in `src/main.s`, `tryBounce` in `web/engine.js`), but only after a *jump*: the zero-page flag `jumped` is set when fire starts a jump on the ground (and a bounce keeps it, so bounces chain) and cleared by every landing, by walking or being pushed (peg, belt) off an edge, by grabbing a ladder or entering a chute, and on level start, so the hop out of an up chute does not count. A landing without it is an ordinary landing on a platform: no bounce, no animation, the usual fall-death rule. When
-`air_fall` lands him after a jump and the tile under the middle of his feet, else under either foot (the belt probe order), is a
+bounce happens on the air-to-ground transition (`try_bounce` in `src/main.s`, `tryBounce` in `web/engine.js`) from any fall, whether or not it began with a jump. The zero-page flag `jumped` is set when fire starts a jump on the ground and when a bounce starts (so a bounce counts as a jump) and cleared by every landing that is not a bounce, by walking or being pushed (peg, belt) off an edge, by grabbing a ladder or entering a chute, and on level start, so the hop out of an up chute does not count. When
+`air_fall` lands him and the tile under the middle of his feet, else under either foot (the belt probe order), is a
 trampoline, it looks up from that tile row by row, at most `BOUNCE_ROWS` (14) rows and never above pixel line 24 (tile
 row 3: a surface higher could not be landed on, because the score row is the ceiling). In each row it tries `px+2`,
-`px` and `px+3` with `tile_standable`, so the target is the first thing he could land on: a solid tile of any kind
-(brick, wall, ice, roller, belt, bomb or vanishing block, another trampoline), the top of a one-way platform or step or
-of a ladder. If there is one, `k` rows up, he is thrown up with a rise of at least `8k + 8` pixels, so the apex clears
-the target's top by a tile (8 to 10 pixels): that is the end of an ordinary jump (`jump_dy` from index 3: 17 pixels)
-preceded by `bounce_n[k]` extra frames of 3 pixels (`bn`, a new zero-page byte; `jt` stays at 3 meanwhile), and the
-table is `ceil((8k - 9) / 3)`. As in every jump, rising ignores everything above him and the joystick steers freely;
+`px` and `px+3` with `tile_standable`. The target is the nearest surface at least 2 tiles up: a one-tile stub (a pad or a
+post just above the mat) does not hide the platform above it, which is what left a single tile of a run dead while the
+tiles beside it launched. If his own columns have nothing that tall, it looks `BOUNCE_NEAR` (3) tiles to either side, so
+a ceiling that stops a tile or two short of where he landed still throws him and he can steer onto it. A solid tile of
+any kind counts (brick, wall, ice, roller, belt, bomb or vanishing block, another trampoline), and so does the top of a
+one-way platform or step or of a ladder. If there is one, `k` rows up, he is thrown up with a rise of at least `8k + 8` pixels, so the apex clears
+the target's top by a tile (8 to 10 pixels): that is the end of an ordinary jump (`jump_dy` from index 6: 17 pixels)
+preceded by `bounce_n[k]` extra frames of 3 pixels (`bn`, a new zero-page byte; `jt` stays at 6 meanwhile), and the
+table is `ceil((8k - 9) / 3)`. As in every jump, rising ignores everything above him. A sideways jump's bounce keeps
+that direction, so the stick cannot turn it around; a straight jump or a fall onto the mat still steers freely;
 on the way down he lands on the first surface, which is the target (a surface directly stacked above the target
-within the 8-10 pixel margin may be landed on instead). He is caught however far he fell: the fall that would kill him
-(more than 64 pixels) does not when a bounce follows, but with nothing above him it is an ordinary landing, so the
-usual rule applies. If he is steered back onto a trampoline, or lands on one on the upper level, it bounces him again.
+within the 8-10 pixel margin may be landed on instead). He is caught however far he fell: a fall of more than 7 tiles
+(56 pixels) kills on any other landing, and a trampoline is the only exception. With nothing above him he still bounces, 26 pixels, and every landing back on the mat bounces again until he lands somewhere else (steer off it, or onto a surface the bounce can reach). The height is chosen once for that trampoline row and stays there while he steers along it: a higher or lower platform to either side does not change it. A trampoline on another row, or a new bounce after he has landed off this one, chooses again. Walking across it never bounces.
 Range and rows are constants: `BOUNCE_ROWS`, `BOUNCE_TOP` (`web/engine.js` has the same, and `bounce_n` / `BOUNCE_N`). The bounce only decides how far he rises; the way down is the usual slow fall (see "Jumping").
 
 **The rubber band.** When a bounce starts, the mat of the whole connected run he landed on (the trampoline tiles on that row
@@ -322,14 +362,13 @@ as a pad with two rows of dots on top that glow (ice blue in place of white, `gl
 
 ### Jumping
 
-A jump rises 26 pixels (`jump_dy` in `src/main.s`, `JUMP_DY` in `web/engine.js` and `web/spritemodel.js`; three tiles up
+A jump rises 34 pixels (`jump_dy` in `src/main.s`, `JUMP_DY` in `web/engine.js` and `web/spritemodel.js`; four tiles up
 reach, `JUMP_REACH` in `tools/levelcheck.py`), and the way down is slower than the way up, so he floats back down
 (`air_fall`, `airFall`): the pixels a frame depend on `fall`, the pixels fallen since the apex: 1 a frame for the first
 `FALL_SLOW` (4) pixels, then the pattern 1, 1, 2 (`fall` bit 1 clear = 2 pixels) up to `FALL_FAST` (16), then 2 a frame as before.
-A 26 pixel jump takes 13 frames up and about 18 down (it was 13), and he drifts that much further sideways. `fall` still
-counts pixels, so the lethal distance (more than 64 pixels) is unchanged, and `tools/levelcheck.py` computes its
-jump reach (`JUMP_REACH`) and the bounce's from the same fall (`fall_frames`: one tile wider than before for a flat
-jump). The sprite editor's jump preview uses the same descent. While rising nothing above him matters: no head bump on bricks, walls, bombs,
+A 34 pixel jump takes 16 frames up and about 22 down. Holding left or right at takeoff carries him sideways for the whole jump at thirteen pixels across every twenty frames (a flat jump of 26 pixels), one hold at a time so the arc stays smooth. He does not drop straight once he is back at the height he left. A jump in place does not drift. Ladders, stairs and chutes do not bend that arc. They are not solid, a jump is not pulled onto a ladder, a chute does not catch him in the air, and the top of a ladder does not stop a jump either: he passes over it and keeps going. He still lands on a step, and a walk can still step onto the top of a ladder. Every jump is committed as it leaves the ground: that direction, or straight up if neither was held. The stick cannot turn him, stop him, or put him on a ladder until he lands. A walk off a ledge still follows the stick. A trampoline bounce keeps a sideways jump's direction, so holding the other way does not turn it around; a straight jump or a fall onto the mat can still be steered off it. `fall` still
+counts pixels, so the lethal distance is more than 7 tiles (56 pixels) below the platform he left. On a jump or a bounce that platform is the one he took off from, not the top of the arc: rising above it does not count, and landing back at that height, or up to 7 tiles below it, is safe. A walk off a ledge is already measured from the ledge. A trampoline is the only landing that survives a longer fall. A down chute is not a fall while he is on it: the 7 tiles start at its last tile. `tools/levelcheck.py` computes its
+jump reach (`JUMP_REACH`) and the bounce's from the same fall (`fall_frames`). The sprite editor's jump preview uses the same descent. While rising nothing above him matters: no head bump on bricks, walls, bombs,
 one-way platforms or chutes, he simply overlays them (only the score row is a ceiling). Sideways collisions stay as they were (a brick
 beside him blocks him), with one exception so he is never stuck: at a body row where he is already inside a solid on the
 edge he is on, he can slide on (he rose into a block and slides about in it and out of it). Falling, he lands on the first solid or one-way surface under his feet
@@ -348,7 +387,7 @@ Notes for map builders:
 
 - Bomb blocks and vanishing blocks in the bottom row leave a one-tile hole you can walk out of, not a pit: put them on
   upper floors.
-- A peg sweeps the whole platform under its starting tile, so give it a block of its own (a floating block, or a short
+- A peg (`p`) sweeps the whole platform under its starting tile, so give it a block of its own (a floating block, or a short
   ledge) rather than a full-width floor. The platform is the run of tiles of **any** kind on the line under the peg (bricks,
   one-way platforms, steps, belts, ice, rollers, bomb and vanishing blocks, spikes, ladders, chutes, walls), from the gap
   before to the gap after: empty space, an item or the exit door ends it, and so does a solid tile in the peg's own row
@@ -356,7 +395,7 @@ Notes for map builders:
   in the run: it carries him clear of the peg in one go (up to 4 pixels, so a fast belt dragging him back never wins), and
   at the end of its run it gives one more push the way it was going before it turns round, so he ends up off the end and
   not on its last pixel. A solid beside him (a wall) still stops him as it stops any walk, and what is under his feet still
-  applies (a spike at his feet still kills: pushed over, not made immune; a gap in the floor still drops him).
+  applies (a spike at his feet still kills: pushed over, not made immune; a gap in the floor still drops him). A laser peg (`q`) does all of that and also fires: blue, facing the way it is moving, with a red bolt from the third pixel row of the sprite while it is coming toward you on its own lines. Any tile stops the bolt, and the bolt itself lasts a fifth of a second.
 - A spike tile is two white-tipped needles on a solid base, drawn from the second line of the tile (7 lines; it used
   to start at the third). It hurts from the line its tips are on down: only his feet count, as before, and the check
   (`SPIKE_TOP` in `main.s` and `engine.js`, `check_tiles`) is that line, one pixel more height than the old rule.
@@ -369,10 +408,10 @@ Notes for map builders:
   set, so its map byte is its id plus 128) and give it behaviour in `main.s` if it needs any; flags alone make it solid
   or one-way.
 
-`tools/levelcheck.py` models a competent player (walk, stairs, ladders, chutes, jumps up to three tiles and across six or seven, drops up
+`tools/levelcheck.py` models a competent player (walk, stairs, ladders, chutes, jumps up to three tiles and across up to four, drops up
 to eight tiles) and reports items it cannot reach (an item counts only if he can *stand* in its row, with his feet on the
 row under it, in its column or a neighbour, or climb past it on a ladder: a jump up into it from below does not take it; the door keeps the old overlap reach) and chutes that are not single-wide vertical runs. It is an approximation: it ignores pegs, treats bomb and vanishing
-blocks as solid, and cannot tell you a map is fair.
+blocks as solid, treats a sliding platform as an ordinary floor (it does not slide it out from under a jump), and cannot tell you a map is fair.
 
 Adding a level: drop `assets/levels/levelN.txt` next to the others; it is picked up automatically. A level must have
 exactly one `@` and at least one `*`. For the attract AI to be able to play it (the tests run it on every map listed in
@@ -389,9 +428,9 @@ task editor        # starts tools/editor_server.py and opens http://localhost:87
 
 Build a level by dragging parts from the palette onto the board (or click a part, then click or drag on the board):
 
-- **Palette** (each swatch is a little scene compiled and drawn like the playfield: capsule ends, dots, the row's colours, the whole 2x3 door): platforms, belts (left and right, four speeds), ice, rollers, trampolines, teleports (two tiles, a short stamp each), ladders, stairs, chutes, spikes, bomb and
-  vanishing blocks, pegs, items and the player start, plus ready-made **stamps** (a belt run, a flight of stairs, a block
-  with a peg already on it). `Shift`+drag fills a rectangle, the right mouse button erases, `V` is a select tool (drag a
+- **Palette** (each swatch is a little scene compiled and drawn like the playfield: capsule ends, dots, the row's colours, the whole 2x3 door): platforms, belts (left and right, four speeds), ice, rollers, teleports (two tiles, a short stamp each), ladders, stairs, chutes, spikes, bomb and
+  vanishing blocks, buttons (and the link tool), pegs, items and the player start, plus ready-made **stamps** (a trampoline, always one piece of 6 tiles, a blade hazard, always one piece of 7, a belt run, a flight of stairs, a block
+  with a peg already on it). A trampoline is not a paint tile: dropping the stamp lays all 6, and erasing or moving it takes the whole run. Blades work the same way, and `[` `]` on one sets how many half-seconds after the first blade it closes. `Shift`+drag fills a rectangle, the right mouse button erases, `V` is a select tool (drag a
   selection to move it, `Alt`+drag or `Cmd/Ctrl+C` to copy, `Delete` to clear). `Cmd/Ctrl+Z` undoes. Row 0 belongs to the
   score display.
 - **Test play**: `P` plays the level in the page with the game's own rules (arrows or WASD move, `Space` or `Z` jumps,
@@ -490,5 +529,5 @@ the player is a few pixels off from the floor (he should hover 2 lines above it)
 
 ## Memory map
 
-`$0700-$1FFF` the level maps (zero-run packed) · `$2000-$5FFF` code and data (sprites) · `$6000` character set (1 KB aligned) · `$6400` display lists (filled at startup) ·
-`$6500` screen (40x24) · `$8000-$9B8F` the title picture once unpacked · `$9C00` the title song (player, module at `$A400`) · `$B600` the packed picture · `$7000` player/missile area (2 KB aligned; the missiles, Mr. Bubble's third colour, at `$7300`; player 0 at `$7400`, the pegs are players 1 and 2 and Mr. Bubble's eyes player 3) · zero page `$80-$F7` · tables for timed tiles, pegs and belt animation at `$0600-$06DF` (the TEST build's joystick bytes are at `$06F0`).
+`$0700-$1EDF` the level maps (zero-run packed, with each level's link tables) · `$1EE0-$1FFF` the RAM of slides, blades, and buttons and falling parts · `$2000-$5FFF` code and data (sprites) · `$6000` character set (1 KB aligned) · `$6400` display lists (filled at startup) ·
+`$6500` screen (40x24) · `$8000-$9B8F` the title picture once unpacked · `$9C00` the title song (player, module at `$A400`) · `$B600` the packed picture · `$7000` player/missile area (2 KB aligned; the missiles, Mr. Bubble's third colour, at `$7300`; player 0 at `$7400`, the pegs are players 1 and 2 and Mr. Bubble's eyes player 3) · zero page `$80-$F7` · tables for timed tiles, pegs and belt animation at `$0600-$06DF` (the TEST build's joystick bytes are at `$06F0`) · the sliding platforms of the level now on screen at `$1EE0` · the blade list for the level now on screen at `$1F00`.

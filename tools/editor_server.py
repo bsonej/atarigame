@@ -285,7 +285,7 @@ class Project:
         except ba.AssetError as e:
             raise ApiError(400, str(e).removeprefix(f"{name}.txt: ")) from None
         rows = [ln for ln in text.splitlines() if ln.strip() and not ba._is_comment(ln)]
-        return levelcheck.check_rows(rows)
+        return levelcheck.check_rows(ba.split_links(rows)[0])
 
     def save_level(self, name: str, text: str) -> dict:
         self.check_name(name)

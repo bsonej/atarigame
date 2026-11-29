@@ -38,6 +38,12 @@ class LevelCheck(unittest.TestCase):
     def test_an_item_on_the_floor_is_reachable(self) -> None:
         self.assertEqual(lc.check(make({(20, 22): "*"})), [])
 
+    def test_a_button_is_a_floor_and_the_link_layer_is_not_read_as_map(self) -> None:
+        path = make({(20, 22): "*", (10, 22): "_"})
+        path.write_text(path.read_text() + "links:\n" + "\n".join("1" * 40 if r == 22 else "." * 40 for r in range(24)) + "\n")
+        self.assertEqual(lc.check(path), [])
+        self.assertEqual(len(lc.load(path)), 24)
+
     def test_an_item_on_a_ledge_out_of_reach_is_reported(self) -> None:
         problems = lc.check(make({(20, 12): "*", **{(c, 13): "#" for c in range(18, 23)}}))
         items = [p for p in problems if p.startswith("item")]
@@ -69,8 +75,34 @@ class LevelCheck(unittest.TestCase):
         edits.update({(8, 22): "S", (9, 21): "S", (10, 20): "S", (11, 19): "S", (12, 18): "S"})
         edits[(20, 17)] = "*"
         self.assertEqual(lc.check(make(edits)), [])
-        del edits[(8, 22)], edits[(9, 21)], edits[(10, 20)]
+        del edits[(8, 22)], edits[(9, 21)], edits[(10, 20)], edits[(11, 19)]
         self.assertTrue(lc.check(make(edits)), "with its bottom steps missing the stairs start too high to jump onto")
+
+    def test_a_fall_past_7_tiles_only_lands_on_a_trampoline(self) -> None:
+        def paint(row: int, tile: str, n: int = 3) -> lc.Level:
+            rows = ["." * 40 for _ in range(24)]
+            rows[row] = "." * 5 + tile * n + "." * (35 - n)
+            return lc.Level(rows)
+
+        self.assertEqual(paint(17, "#").fall_to(6, 10), (6, 17), "7 tiles down still lands")
+        self.assertIsNone(paint(18, "#").fall_to(6, 10), "8 tiles down is death")
+        self.assertEqual(paint(18, "T", 6).fall_to(6, 10), (6, 18), "the same drop onto a trampoline is a landing")
+        rows = ["." * 40 for _ in range(24)]
+        rows[18] = "." * 5 + "#" * 3 + "." * 32
+        rows[20] = "." * 5 + "T" * 6 + "." * 29
+        self.assertIsNone(lc.Level(rows).fall_to(6, 10), "he dies on the floor above the trampoline")
+
+    def test_a_fall_through_a_blade_hazard_is_safe_from_any_height(self) -> None:
+        def level(blade_row: int | None) -> lc.Level:
+            rows = ["." * 40 for _ in range(24)]
+            rows[20] = "." * 5 + "#" * 3 + "." * 32
+            if blade_row is not None:
+                rows[blade_row] = "." * 3 + "BBBBBBB" + "." * 30
+            return lc.Level(rows)
+
+        self.assertIsNone(level(None).fall_to(6, 3), "17 tiles down is death")
+        self.assertEqual(level(12).fall_to(6, 3), (6, 20), "but through the blades it is a landing")
+        self.assertIsNone(level(2).fall_to(6, 3), "blades above where he started do not help")
 
     def test_a_pit_too_deep_to_fall_into_is_not_a_route(self) -> None:
         # the only way to the item is by dropping 10 tiles
@@ -98,9 +130,9 @@ class LevelCheck(unittest.TestCase):
         problems = lc.check(make({(20, 12): "D", **{(c, 13): "#" for c in range(18, 23)}}))
         self.assertTrue(any(p.startswith("door at column 20, row 12") for p in problems), problems)
 
-    def test_a_jump_reaches_three_tiles_up_and_no_further(self) -> None:
-        self.assertEqual(lc.check(make({(20, 19): "*", **{(c, 20): "#" for c in range(19, 24)}})), [])  # a ledge 3 up
-        self.assertTrue(lc.check(make({(20, 18): "*", **{(c, 19): "#" for c in range(19, 24)}})), "4 tiles up is too high")
+    def test_a_jump_reaches_four_tiles_up_and_no_further(self) -> None:
+        self.assertEqual(lc.check(make({(20, 18): "*", **{(c, 19): "#" for c in range(19, 24)}})), [])  # a ledge 4 up
+        self.assertTrue(lc.check(make({(20, 17): "*", **{(c, 18): "#" for c in range(19, 24)}})), "5 tiles up is too high")
 
     def test_an_item_he_could_only_hit_from_below_is_reported(self) -> None:
         # it floats at head height over the floor (row 21; he stands in rows 21-22): walking and jumping under it
@@ -119,6 +151,12 @@ class LevelCheck(unittest.TestCase):
         down = {**ledge, **{(15, r): "\\" for r in range(13, 23)}}
         self.assertTrue(lc.check(make(down)), "a down chute does not take him up")
 
+    def test_a_down_chute_counts_the_fall_from_its_end(self) -> None:
+        near = {(8, r): "\\" for r in range(8, 17)}  # last tile row 16: the floor at 23 is within 7
+        self.assertEqual(lc.Level(lc.load(make(near))).ride(8, 8, 1), [(8, 23)])
+        far = {(8, r): "\\" for r in range(8, 14)}  # ends at row 13: 9 tiles of air, which is death
+        self.assertEqual(lc.Level(lc.load(make(far))).ride(8, 8, 1), [])
+
     def test_diagonal_and_side_by_side_chutes_are_rejected(self) -> None:
         diag = lc.check(make({(10 + i, 15 + i): "\\" for i in range(4)}))
         self.assertEqual(len([p for p in diag if "chute" in p]), 4, diag)
@@ -128,6 +166,12 @@ class LevelCheck(unittest.TestCase):
         self.assertEqual(len([p for p in step if "chute" in p]), 2, step)
         mixed = lc.check(make({(10, 20): "/", (10, 21): "\\"}))
         self.assertEqual(len([p for p in mixed if "other kind" in p]), 2, mixed)
+
+    def test_blades_must_be_seven_wide(self) -> None:
+        bad = lc.check(make({(10, 20): "B", (11, 20): "B", (12, 20): "B"}))
+        self.assertTrue(any("always 7" in p for p in bad), bad)
+        good = lc.check(make({(10 + i, 20): "B" for i in range(7)}))
+        self.assertEqual([p for p in good if "blade" in p], [])
 
     def test_single_wide_vertical_runs_are_fine(self) -> None:
         edits = {**{(10, r): "\\" for r in range(15, 20)}, **{(14, r): "/" for r in range(15, 20)}}

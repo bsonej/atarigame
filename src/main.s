@@ -18,15 +18,18 @@
         .export frame_end                       ; breakpoint target for tools/headless.py
         .exportzp tr_t, tr_l, tr_r, tr_row, tr_c
         .exportzp fps, tp_t, tp_lock, tp_k, tp_c, tp_r, tp_dc, tp_dr, tp_s4
-        .exportzp px, py, state, jt, bn, jumped, hop, hdir, rkind, fall, score, hiscore, left, lives, level, lvlidx
+        .exportzp px, py, state, jt, bn, jumped, bk, brow, fbase, hop, hdir, rkind, fall, score, hiscore, left, lives, level, lvlidx
         .exportzp mode, demo, demo_n, timer, mtimer, frame, drawn, deaths, joy, anim, moved, flash
         .exportzp sndk, sndp, sndalt
         .exportzp ai_have, ai_ic, ai_ir, ai_goal
         .exportzp under, vx, vfrac, cfrac, cacc, gtick, pg_n, joyprev, cacc_t, fcount, cdir, pfloat
         .export tp_a, tp_b, tp_n, tp_hr, tp_hc
-        .export tt_col, tt_row, tt_t, tt_ph, tt_kind, tt_orig, pg_x, pg_y, pg_min, pg_max, pg_dir, pg_wait, cph
+        .export tt_col, tt_row, tt_t, tt_ph, tt_kind, tt_orig, pg_x, pg_y, pg_min, pg_max, pg_dir, pg_wait, pg_kind, lz_t, cph
+        .export bl_n, bl_c, bl_r, bl_o, bl_h, bl_f, bl_s
+        .export lk_nb, lk_c, lk_r, lk_l, lk_g, lk_d, lk_nl, lk_p, lk_sl, gv_n, gv_c, gv_r, gv_w, gv_h, gv_on
+        .export sl_n, sl_x0, sl_c, sl_r, sl_a
         .export pal0, pal1, pal2, pal3, dli_row, dli_n, ai_kind, door_open, door_dir, door_phase, door_art, face
-        .export dot_pitch, dot_lead, dot_echo, item_fx, jump_fx, sndhw
+        .export dot_pitch, dot_lead, dot_echo, item_fx, jump_fx, slide_fx, sndhw
 
         .include "gen/tiles.inc"
         .include "gen/font.inc"                 ; .charmap: .byte "TEXT" gives glyph ids
@@ -128,12 +131,14 @@ FR_SQUASH  = 5          ; squash (3), stretch (3) and the two pop frames
 FR_STRETCH = 8
 FR_DIE_A   = 11
 FR_DIE_B   = 12
-HOP_JT      = 8         ; the hop out of the top of an up chute starts this far into the jump table (5 pixels up) ...
+HOP_JT      = 11        ; the hop out of the top of an up chute starts this far into the jump table (5 pixels up) ...
 HOP_FRAMES  = 4         ; ... and drifts sideways this many pixels (enough to leave the chute's column)
 LAND_FRAMES = 4         ; how long he stays squashed after landing
-BOUNCE_ROWS = 14        ; a trampoline looks this many tile rows up his column for something to bounce him to ...
+BOUNCE_ROWS = 14        ; a trampoline looks this many tile rows up for something to bounce him to ...
 BOUNCE_TOP  = 24        ; ... but not above this line (pixel row 24 = tile row 3: a surface higher could not be landed on)
-BOUNCE_JT   = 3         ; a bounce is the jump's last 17 pixels (jump_dy from index 3) after bn frames of 3 pixels each
+BOUNCE_NEAR = 3         ; ... and this many tiles to either side, when his own column has no real landing
+BOUNCE_JT   = 6         ; a bounce is the jump's last 17 pixels (jump_dy from index 6) after bn frames of 3 pixels each
+BOUNCE_OPEN = 2         ; nothing above: bounce_n[2] rises 26 pixels, and the next landing bounces too
 FALL_SLOW   = 4         ; falling is slower than rising: the first FALL_SLOW pixels of a fall take a pixel a frame, then up to
 FALL_FAST   = 16        ; FALL_FAST it is 1, 1, 2 pixels on successive frames (a pixel and a third a frame), after that 2
 SPIKE_TOP   = 1         ; a spike tile's tips are on this line of the tile (assets/tiles.txt): feet below it are hurt
@@ -172,11 +177,16 @@ VANISH_BACK = 180       ; ... until it comes back
 CHAIN_FUSE  = 8         ; a bomb block next to a blast goes off this soon
 BOOM_FRAMES = 8
 PEG_WAIT    = 40        ; frames a peg rests at each end of its block
+PEG_BLUE    = $8C       ; a laser peg (kind 1): blue, and the towel turns over in its own cell while it moves right
+LASER_RED   = $46       ; its bolt: playfield colour 3 for one scan line (pal3 holds this as a flag)
+LASER_BYTE  = $FF       ; glyph 127 with the alt-colour bit, one red row, put over the cells the bolt crosses
 ROLLER_LONG = 8         ; a roller this long (or longer) has the most grip
 SLICK_MAX   = 20        ; top speed on ice and rollers, in 1/16 pixel per frame
 DEMO_LEVELS = 3         ; the attract AI plays the first this many maps (it knows nothing of the factory parts)
 
-MAX_FALL   = 64         ; falling further than this (pixels) kills
+MAX_FALL   = 56         ; further than 7 tiles (56 pixels) kills, unless the landing is a trampoline
+BLADE_LEN  = 31         ; tenths of a second in one blade cycle: 2s open, then the wedges close and open again
+BLADE_W    = 7          ; tiles in a blade hazard
 SPR_H      = 16
 START_LIVES = 3
 ITEM_POINTS = 10
@@ -193,12 +203,16 @@ CLEAR_FRAMES = 60
 TITLE_IDLE_SECS = 10
 DEMO_SECS    = 30
 OVER_SECS    = 10
-SFX_DOT      = 1        ; sndk: the dot's tick-tock, the item's pop, the jump (0 is an ordinary one-voice tone)
+SFX_DOT      = 1        ; sndk: the dot's tick-tock, the item's pop, the jump, the scrape (0 is an ordinary one-voice tone)
 SFX_ITEM     = 2
 SFX_JUMP     = 3
+SFX_SLIDE    = 4        ; a sliding platform: a box scraped along a floor
 DOT_FRAMES   = 6
 ITEM_FRAMES  = 6
-JUMP_FRAMES  = 6
+JUMP_FRAMES  = 14       ; a short rising boing (the 8-bit spring is about a second; this is the same sweep, quicker)
+SLIDE_FRAMES = 16       ; the scrape: 2 frames of shove, a body of 8 that repeats while the platform moves, a 6-frame tail
+SLIDE_LOOP   = 2        ; the first frame of the body
+SLIDE_TAIL   = 10       ; the first frame of the tail
 
         .export SCREEN, PM0, M_TITLE, M_PLAY, M_DYING, M_SPAWN, M_CLEAR, M_OVER, M_TELE
 
@@ -211,7 +225,7 @@ pfloat:   .res 1        ; lines he floated above his box the last time he was dr
 state:    .res 1
 jt:       .res 1        ; index into jump_dy, $FF = not rising
 bn:       .res 1        ; a trampoline bounce: frames of full-speed rise (3 pixels) still to go before the usual slowing tail
-jumped:   .res 1        ; 1 = this airborne phase began with a jump (fire on the ground; a bounce keeps it): a trampoline only bounces then
+jumped:   .res 1        ; 1 = this airborne phase began with a jump or a bounce (fire on the ground, or a trampoline)
 cx:       .res 1        ; the pixel column of the edge he is on while stepping (see step_to)
 hop:      .res 1        ; frames of forced sideways drift left (the hop out of the top of an up chute)
 hdir:     .res 1        ; which way that drift goes (the way he faced when the ride ended): 2 = left, else right
@@ -248,7 +262,7 @@ tr_a:     .res 1        ; ... the amplitude being drawn
 tr_i:     .res 1
 frame:    .res 1        ; player sprite frame to draw
 drawn:    .res 1        ; how many lines of it to draw (the spawn animation reveals it)
-dyi:      .res 1        ; unused (the death used to be a hop); kept so later addresses stay put
+dyi:      .res 1        ; a jump's committed direction until he lands: 1 right, 2 left, 3 straight, 0 not a jump
 newhi:    .res 1
 deaths:   .res 1        ; counts deaths, for the tests
 snd:      .res 1        ; plain-tone timer: its volume, counting down once a frame
@@ -309,9 +323,12 @@ tp_mc:    .res 1
 tcx:      .res 1        ; flood fill: the tile being looked at
 tcy:      .res 1
 pk:       .res 1        ; scratch for the masked sprite rows and for counting picture lines while unpacking
-sndk:     .res 1        ; 0 = the plain tone on voice 1 (snd/sndf); SFX_DOT, SFX_ITEM or SFX_JUMP plays a pattern
+sndk:     .res 1        ; 0 = the plain tone on voice 1 (snd/sndf); SFX_DOT, SFX_ITEM, SFX_JUMP or SFX_SLIDE plays a pattern
 sndp:     .res 1        ; the frame of that pattern
 sndalt:   .res 1        ; which of the two dot tones is in front; it flips each dot
+bk:       .res 1        ; bounce height (index into bounce_n) locked for one trampoline row; 0 = none
+brow:     .res 1        ; the tile row that lock belongs to. Steering along the row does not retarget it
+fbase:    .res 1        ; py of the platform this jump or bounce left. A jump's 7-tile limit is measured from here, not the apex
 
         .segment "BSS"
 tt_col:   .res 8        ; timed tiles (bomb blocks and vanishing blocks that have been stepped on)
@@ -326,6 +343,9 @@ pg_min:   .res 2
 pg_max:   .res 2
 pg_dir:   .res 2        ;       1 = right, $FF = left
 pg_wait:  .res 2
+pg_kind:  .res 2        ;       0 = white towel, 1 = blue laser peg
+lz_t:     .res 2        ;       laser: bit 7 latched after a burst, low 7 bits = frames left in it
+lz_arm:   .res 1        ;       1 while a new burst may start (play), 0 to only finish one (death)
 cph:      .res 8        ; animation phase of each belt tile
 pal0:     .res 24       ; colour of pixel value 1, 2, 3, alt 3 for each row of the screen; the display-list
 pal1:     .res 24       ; interrupt copies row n+1's colours into the hardware at the end of row n
@@ -355,6 +375,51 @@ tp_b:     .res 1
 tp_n:     .res 1        ; flood fill: tiles waiting on the stack (2 bytes each: column, row)
 tp_hr:    .res 1        ; the first tile of the group he leaves: row and column
 tp_hc:    .res 1
+
+        .segment "SLIDE"            ; $1EE0: sliding platforms of this level (the level tables hold the originals)
+sl_n:     .res 1        ; how many (at most 8)
+sl_x0:    .res 1        ; px where the current jump or bounce left the ground
+sl_c:     .res 8        ; left column, or the only column of a vertical run
+sl_r:     .res 8        ; top row
+sl_a:     .res 8        ; bit 0-3 length, bit 4-5 direction (0 right, 1 left, 2 down, 3 up), bit 6 row (else column), bit 7 moving
+
+        .segment "BLADES"           ; $1F00: the blade hazards of this level (the level tables hold the rest)
+bl_n:     .res 1        ; how many (at most 8)
+bl_f:     .res 1        ; frames into the current tenth of a second
+bl_h:     .res 1        ; which tenth the first blade is on (0 .. BLADE_LEN-1)
+bl_i:     .res 1
+bl_a:     .res 1        ; the first blade's delay, while the list is loaded; then a tile being drawn
+bl_c:     .res 8        ; left column
+bl_r:     .res 8        ; row
+bl_o:     .res 8        ; delay after the first blade, in tenths of a second (0, 5, 10 .. 35)
+bl_s:     .res 1        ; tenths since the level started, stopping at 36 (past the longest delay)
+
+        .segment "LINKS"            ; $1F20: the buttons and falling parts of this level, and what a button sets off (the link layer)
+lk_nb:    .res 1        ; buttons (at most 8)
+lk_c:     .res 8        ; left column
+lk_r:     .res 8        ; row
+lk_l:     .res 8        ; length
+lk_g:     .res 8        ; group 0-7
+lk_d:     .res 8        ; 1 = down (he is on it, or a falling part rests on it)
+lk_nl:    .res 1        ; entries in the link table
+lk_p:     .res 2        ; where they are, in the level data: 4 bytes each, type * 16 + group, then a, b, c
+lk_sl:    .res 8        ; per sliding platform: nonzero = a button moves it, a jump does not
+gv_n:     .res 1        ; falling parts (at most 8)
+gv_c:     .res 8        ; left column
+gv_r:     .res 8        ; top row (it grows as the part falls)
+gv_w:     .res 8        ; width, tiles
+gv_h:     .res 8        ; height, tiles
+gv_on:    .res 8        ; 1 = falling
+lk_i:     .res 1        ; the button or part being handled
+lk_e:     .res 1        ; offset of the link entry being handled
+lk_gn:    .res 1        ; the group that went down
+lk_ty:    .res 1        ; the entry: type, then a, b, c
+lk_ta:    .res 1
+lk_tb:    .res 1
+lk_tc:    .res 1
+lk_ti:    .res 1
+
+        .segment "CODE"
 
 ; ---------------------------------------------------------------------------
         .macro SETDST addr
@@ -458,6 +523,8 @@ start:
                                 ; player, coloured COLPF3, behind the players and the playfield colours 0-2
         lda #0
         sta SIZEP0
+        sta SIZEP0+1            ; the pegs are the same width as the player: one colour clock a pixel
+        sta SIZEP0+2
         sta SIZEM               ; the missiles are normal width: 2 clocks each
         lda #>PMAREA
         sta PMBASE
@@ -643,6 +710,8 @@ tile_standable:
         bcs @top
         cpx #T_LADDER
         bne @no
+        lda jumped
+        bne @no                 ; a jump passes over a ladder, even the top of one
         lda ty
         and #7
         bne @no                 ; only the top edge of the tile
@@ -760,8 +829,13 @@ update_player:
         lda #S_AIR              ; walked off an edge
         sta state
         lda #0
-        sta jumped              ; (walking or being pushed off: a trampoline is only a floor)
+        sta jumped              ; walked or was pushed off: not a jump (a trampoline still bounces on the landing)
+        sta bk
+        sta dyi
         sta fall
+        lda py
+        sta fbase               ; the ledge he left: the drop is measured from here
+        lda #0
         sta vx
         sta vfrac
         sta hop
@@ -794,6 +868,27 @@ update_player:
         sta vx
         sta vfrac
         sta hop
+        lda joy                 ; the direction held now is the whole jump; neither means straight up
+        and #JOY_RIGHT
+        beq @nright
+        lda #1
+        bne @setd
+@nright:
+        lda joy
+        and #JOY_LEFT
+        beq @straight
+        lda #2
+        bne @setd
+@straight:
+        lda #3
+@setd:  sta dyi
+        cmp #3
+        bcs @nof
+        sta face                ; 1 and 2 are the same values face uses
+@nof:           lda py
+        sta fbase               ; the platform he jumped from: the 7 tiles start here, not at the apex
+        lda px
+        sta sl_x0               ; so a platform he jumps off does not slide away under him
         inc jumped              ; (0 on the ground)
         lda #S_AIR
         sta state
@@ -816,14 +911,16 @@ update_player:
 
 ; ---- chutes ------------------------------------------------------------------------------
 ; Chutes are vertical, one tile wide, and neither solid nor a surface: nothing stands on them and in the air he passes
-; straight through. Only WALKING (the ground state) into one catches him: a chute tile at the middle of his body column
-; (px+2) at his body rows (py+8, py+15), or directly under his feet (py+16: a chute that fills a gap in the floor).
-; He is then locked in (S_RIDE, joystick ignored) and carried to the end of the column, 2 pixels a frame.
-; One exception: a DOWN chute only catches him from under his feet. At the body rows alone (the chute stands on the
-; floor he walks on) it has nowhere to take him, and catching him would only snap him back every frame (he could never
-; walk through it, and would be caught again where a ride ends on a floor); the ride down always starts in the floor.
-; C set (and the ride begun) if he walked into one.
+; straight through. Only WALKING (the ground state) into one catches him. A DOWN chute catches him from under
+; his feet (py+16: a chute that fills a gap in the floor). At his body rows alone it stands on the floor he walks on
+; and has nowhere to take him, so he walks through it. An UP chute does not grab him as he walks: it is a walk along
+; the platform unless he is holding up while he is on the chute tile (his body rows, or the tile under his feet), and
+; only then does it carry him. He is then locked in (S_RIDE, joystick ignored) and carried to the end of the column,
+; 2 pixels a frame. C set (and the ride begun) if he walked into one.
 chute_catch:
+        lda joy
+        and #JOY_UP
+        beq @feet               ; not holding up: an up chute is just part of the walk
         lda px
         clc
         adc #2
@@ -842,16 +939,23 @@ chute_catch:
         jsr get_tile
         cmp #T_SLIDE_L
         beq @got
+@feet:  lda px
+        clc
+        adc #2
+        sta tx
         lda py
         clc
         adc #SPR_H
         sta ty
         jsr get_tile
-        jsr is_chute
-        bcs @got
-        clc
-        rts
-@got:   ldx #0                  ; A = the tile: down (T_SLIDE_R) or up
+        cmp #T_SLIDE_R
+        beq @got                ; a down chute under his feet always carries him
+        cmp #T_SLIDE_L
+        bne @no
+        lda joy
+        and #JOY_UP
+        beq @no                 ; an up chute under his feet: only when he presses up
+@got:   ldx #0                  ; A = the tile: down (T_SLIDE_R) or up. (UP path left A = T_SLIDE_L)
         cmp #T_SLIDE_R
         beq @kind
         inx
@@ -874,24 +978,18 @@ chute_catch:
         sta vfrac
         sta hop
         sta jumped
+        sta bk                  ; a chute ride is not part of the bounce
+        sta dyi
         sec
         rts
-
-; C set if tile A is a chute (A is kept).
-is_chute:
-        cmp #T_SLIDE_R
-        beq @y
-        cmp #T_SLIDE_L
-        beq @y
-        clc
-        rts
-@y:     sec
+@no:    clc
         rts
 
-; One frame of the ride. Down: while a chute is directly under the feet, py += 2; when there is none (he is below
-; the last tile, standing on whatever is next, or falling past it) he is released into normal physics. Up: while a
-; chute is at the feet row, py -= 2; when his feet are above the top tile he hops out in the direction he faces
-; (a short jump with a few pixels of forced drift) to land on the platform beside the top.
+; One frame of the ride. Down: while a chute is directly under the feet, py += 2. He cannot step off, jump out or be
+; steered out; the ride ends only when there is no chute under his feet (he is below the last tile). The fall that
+; follows starts there, so the chute itself is safe and only a drop of more than 7 tiles after its end kills him.
+; Up: while a chute is at the feet row, py -= 2; when his feet are above the top tile he hops out in the direction he
+; faces (a short jump with a few pixels of forced drift) to land on the platform beside the top.
 up_ride:
         lda px
         clc
@@ -933,9 +1031,11 @@ up_ride:
 @free:  lda #$FF
         sta jt
         lda #0
-        sta hop
+        sta hop                 ; the drop starts here: more than 7 tiles after the chute still kills
 @air:   lda #S_AIR
         sta state
+        lda py
+        sta fbase
         lda #0
         sta fall
         sta vx
@@ -1245,10 +1345,15 @@ start_climb:
         sta hop
         sta bn
         sta jumped
+        sta bk
         rts
 
 ; ---- airborne ---------------------------------------------------------------
 up_air:
+        lda jumped
+        bne @noladder           ; a jump, including a bounce, is not pulled onto a ladder
+        lda dyi
+        bne @noladder           ; nor is a committed direction
         lda joy
         and #JOY_UP
         beq @noladder
@@ -1295,8 +1400,8 @@ up_air:
         sta bn
         rts
 
-; Falling: slower than rising, so he floats down. The pixels a frame depend on how far he has fallen (fall counts pixels,
-; so the lethal distance is unchanged): 1 for the first FALL_SLOW, then the pattern 1, 1, 2 (fall bit 1 clear = 2) up to
+; Falling: slower than rising, so he floats down. The pixels a frame depend on how far he has fallen (`fall` counts
+; pixels; more than 7 tiles of them kills, unless he lands on a trampoline): 1 for the first FALL_SLOW, then the pattern 1, 1, 2 (fall bit 1 clear = 2) up to
 ; FALL_FAST, then 2. Pixels are moved one at a time. He lands on the first surface under his feet, but never inside a
 ; solid: if a solid is at the row just above the feet (he rose into a block and is coming back down through it) he keeps
 ; falling until he is clear.
@@ -1324,55 +1429,180 @@ air_fall:
         dec tmp2
         bne @step
         rts
-@land:  lda jumped
-        beq @plain              ; he did not jump: a trampoline is an ordinary floor
-        jsr try_bounce          ; a trampoline under his feet catches him, however far he fell
-        bcs @bounced
-@plain: lda fall
+@land:  jsr try_bounce          ; a trampoline bounces him, however far he fell and whether or not he jumped
+        bcs @bounced            ; nothing above bounces too: he keeps going until he lands somewhere else
+        lda jumped
+        beq @drop               ; walked off or was dropped: `fall` is the whole drop, from the ledge
+        lda py
+        sec
+        sbc fbase               ; a jump: the 7 tiles start at the platform he left, not at the apex
+        bcc @safe               ; he landed above that platform
         cmp #MAX_FALL+1
         bcc @safe
+        bcs @fatal              ; (always)
+@drop:  lda fall
+        cmp #MAX_FALL+1         ; more than 7 tiles is death on anything else
+        bcc @safe
+@fatal: jsr through_blades      ; A = the drop; unless he fell through a blade hazard on the way
+        bcs @safe
         jmp die
 @safe:  lda #S_GROUND
         sta state
         lda #0
         sta fall
         sta jumped
+        sta bk                  ; left the mat: the next bounce chooses its height again
+        sta dyi
+        sta vfrac               ; the sideways jump's step counter
 @bounced:
         rts
 @abyss: jmp die
-        rts
 
-; Landing on a trampoline after a JUMP (air_fall only calls this when `jumped` is set; walking off an edge is an ordinary
-; landing; the tile under the middle of his feet, else under either foot, like belts): if there is
-; anything he could land on in his column above it, he is thrown straight up, joystick free, and falls onto it.
-; Looking up from the trampoline tile by tile (BOUNCE_ROWS of them at most, never above BOUNCE_TOP), the first row
-; where the middle (px+2) or either foot column (px, px+3) has a surface (tile_standable: a solid tile of any kind,
-; the top of a one-way platform or step, or of a ladder) is the target, k tiles up. The bounce is the end of an
-; ordinary jump (BOUNCE_JT: the last 17 pixels of jump_dy) after bounce_n[k] extra frames of 3 pixels, so it rises
-; 17 + 3*bounce_n[k] pixels >= 8*k + 8: his feet clear the target's top by a tile (8 to 10 pixels), and he lands on it
-; on the way down (rising ignores everything above). Nothing in range: no bounce, an ordinary landing.
+; Landing on a trampoline (any fall, jumped or not; the tile under the middle of his feet, else under either foot, like
+; belts): he is thrown straight up to a surface he can land on. Looking up row by row (BOUNCE_ROWS at most, never above
+; BOUNCE_TOP), the probes are the middle (px+2) and either foot (px, px+3). The target is the nearest surface at least
+; 2 tiles up in those columns: a one-tile stub (a pad or a post sitting just above the mat) does not hide the platform
+; above it, which is what made one tile of a run go dead while the tiles beside it launched. If his own columns have
+; no such landing, the same search runs BOUNCE_NEAR tiles to either side, so a ceiling that stops a tile or two short
+; of where he landed still throws him and he can steer onto it. Only when nothing that tall is in reach does a one-tile
+; surface count. The bounce is the end of an ordinary jump (BOUNCE_JT: the last 17 pixels of jump_dy) after
+; bounce_n[k] extra frames of 3 pixels, so it rises 17 + 3*bounce_n[k] pixels >= 8*k + 8. Nothing in range: he still
+; bounces, at the height of an ordinary jump (BOUNCE_OPEN), and every landing on the mat bounces again until he lands
+; somewhere else. That height is chosen once for the trampoline row he is on (`bk`, `brow`): steering to either
+; side, under a higher or a lower platform, does not change it. A trampoline on another row chooses again, and so does
+; the next bounce after he has landed off this one. Walking across it never comes through here. Not a trampoline:
+; C clear and A = 0.
 ; C set (the bounce begun, state still S_AIR) if he bounced.
 try_bounce:
-        ldx #0
-@find:  stx tt_j
-        lda px
-        clc
-        adc probe_dx,x
-        sta tx
         lda py
         clc
         adc #SPR_H
         sta ty
+        jsr bounce_find
+        bcs @tramp
+        lda ty                  ; a pad sitting on the mat: his feet are on it, the trampoline is the tile below
+        clc
+        adc #8
+        sta ty
+        jsr bounce_find
+        bcs @below
+        lda #0                  ; not a trampoline
+        clc
+        rts
+@below: jsr bounce_mark
+        jmp @from
+@tramp: jsr bounce_mark
+@from:  lda bk                  ; still on the row this bounce started on: keep that height
+        beq @seek
+        lda brow
+        cmp tt_r
+        bne @seek
+        lda bk
+        jmp @go
+@seek:  lda py
+        clc
+        adc #SPR_H
+        and #$F8
+        sta tt_c                ; the top of the tile he landed on (the mat, or the pad on it)
+        lda #0
+        sta tt_i                ; nearest surface in his own columns (0 = none), k = 1 included
+        sta tt_o                ; nearest surface there that is at least 2 tiles up
+        sta tmp2                ; the same, BOUNCE_NEAR tiles to either side
+        lda #1
+        sta tt_k
+@up:    lda tt_c
+        sec
+        sbc #8
+        sta tt_c
+        cmp #BOUNCE_TOP
+        bcc @choose
+        jsr bounce_own
+        bcc @side
+        lda tt_i
+        bne @tall
+        lda tt_k
+        sta tt_i
+@tall:  lda tt_k
+        cmp #2
+        bcc @side
+        sta tt_o                ; the next real landing in his column: stop, a higher one must not steal it
+        bne @choose
+@side:  lda tt_k
+        cmp #2
+        bcc @next
+        lda tmp2
+        bne @next
+        jsr bounce_side
+        bcc @next
+        lda tt_k
+        sta tmp2
+@next:  inc tt_k
+        lda tt_k
+        cmp #BOUNCE_ROWS+1
+        bcc @up
+@choose:
+        lda tt_o
+        bne @go
+        lda tmp2
+        bne @go
+        lda tt_i
+        bne @go
+        lda #BOUNCE_OPEN        ; nothing above: bounce at jump height, and the next landing on the mat bounces too
+@go:    tax
+        stx bk
+        lda tt_r
+        sta brow
+        lda bounce_n,x
+        sta bn
+        lda #BOUNCE_JT
+        sta jt
+        lda #0
+        sta fall
+        lda #1
+        sta jumped              ; a bounce counts as a jump, so the next trampoline bounces too
+        lda py
+        sta fbase               ; the mat he bounced from: the next 7 tiles start here, not at the apex
+        lda px
+        sta sl_x0
+        lda dyi
+        and #$7F                ; a sideways jump remembers its direction through the straight drop (bit 7)
+        cmp #1
+        beq @keepd
+        cmp #2
+        beq @keepd
+        lda #0                  ; a straight jump, or a fall: the stick still works, so he can leave the mat
+        sta dyi
+        sta vfrac
+        beq @sent
+@keepd: sta dyi                 ; the bounce keeps that direction. Holding the other way does not turn him around
+@sent:  jsr tramp_start
+        jsr sfx_jump            ; the same leap as a jump
+        sec
+        rts
+
+; C set if one of the foot probes at (tx from px, ty already set) is a trampoline. tx is that pixel.
+bounce_find:
+        ldx #0
+@p:     stx tt_j
+        lda px
+        clc
+        adc probe_dx,x
+        sta tx
         jsr get_tile
         cmp #T_TRAMPOLINE
-        beq @tramp
+        beq @yes
         ldx tt_j
         inx
         cpx #3
-        bcc @find
+        bcc @p
         clc
         rts
-@tramp: lda tx                  ; the tile he landed on: column and row, for the animation if he bounces
+@yes:   sec
+        rts
+
+; tx, ty is a trampoline tile: remember its column and row for the rubber-band animation.
+bounce_mark:
+        lda tx
         lsr a
         lsr a
         sta tt_f
@@ -1381,21 +1611,12 @@ try_bounce:
         lsr a
         lsr a
         sta tt_r
-        lda py
-        clc
-        adc #SPR_H
-        and #$F8
-        sta tt_c                ; the top of the trampoline tile
-        lda #1
-        sta tt_k                ; k: how many tiles up
-@up:    lda tt_c
-        sec
-        sbc #8
-        sta tt_c
-        cmp #BOUNCE_TOP
-        bcc @none
+        rts
+
+; C set if a surface is at this row (tt_c) under the middle of his feet or either foot.
+bounce_own:
         ldx #0
-@col:   stx tt_j
+@p:     stx tt_j
         lda px
         clc
         adc probe_dx,x
@@ -1403,27 +1624,67 @@ try_bounce:
         lda tt_c
         sta ty
         jsr tile_standable
-        bcs @found
+        bcs @yes
         ldx tt_j
         inx
         cpx #3
-        bcc @col
-        inc tt_k
-        lda tt_k
-        cmp #BOUNCE_ROWS+1
-        bcc @up
-@none:  clc
-        rts
-@found: ldx tt_k
-        lda bounce_n,x
-        sta bn
-        lda #BOUNCE_JT
-        sta jt
-        lda #0
-        sta fall
-        jsr tramp_start
-        jsr sfx_jump            ; the same leap as a jump
+        bcc @p
+        clc
+@yes:   rts
+
+; C set if a surface is at this row within BOUNCE_NEAR tiles to either side of his feet. A pixel that
+; would wrap past the screen is not probed: get_tile would call it brick, a phantom wall.
+bounce_side:
+        ldx #1
+@d:     stx tt_j
+        jsr bounce_left
+        bcs @yes
+        ldx tt_j
+        jsr bounce_right
+        bcs @yes
+        ldx tt_j
+        inx
+        cpx #BOUNCE_NEAR+1
+        bcc @d
+        clc
+@yes:   rts
+
+; X = tiles to the left of his left foot. C set if that tile is a surface on this row.
+bounce_left:
+        txa
+        asl a
+        asl a
+        sta tmp
+        lda px
         sec
+        sbc tmp
+        bcc @no
+        sta tx
+        lda tt_c
+        sta ty
+        jmp tile_standable
+@no:    clc
+        rts
+
+; X = tiles to the right of his right foot.
+bounce_right:
+        txa
+        asl a
+        asl a
+        sta tmp
+        lda px
+        clc
+        adc #3
+        bcs @no
+        adc tmp
+        bcs @no
+        cmp #160
+        bcs @no
+        sta tx
+        lda tt_c
+        sta ty
+        jmp tile_standable
+@no:    clc
         rts
 
 ; C set if neither foot column has a solid tile at the lowest row of the body (py+15). (At the bottom of the screen
@@ -1518,10 +1779,31 @@ up_climb:
 
 ; ---- walking ----------------------------------------------------------------
 do_horiz:
-        lda joy
+        lda dyi                 ; a jump keeps the direction it left with (3: straight up, no steering)
+        beq @joy
+        and #$7F                ; bit 7, if a bounce still carries it, is the same left or right
+        cmp #1
+        beq @side
+        cmp #2
+        bne @rts
+@side:  lda vfrac               ; 13 pixels across 20 frames, one hold at a time, so the arc stays smooth
+        clc
+        adc #13
+        cmp #20
+        bcc @hold
+        sbc #20                 ; carry is set
+        sta vfrac
+        lda dyi
+        and #$7F
+        cmp #1
+        beq @right
+        jmp move_left
+@hold:  sta vfrac
+        rts
+@joy:   lda joy
         and #JOY_RIGHT
         beq @left
-        jmp move_right
+@right: jmp move_right
 @left:  lda joy
         and #JOY_LEFT
         beq @rts
@@ -1671,7 +1953,11 @@ check_tiles:
         cmp #T_SPIKE
         bne @safe
         jmp die
-@safe:  rts
+@safe:  jsr blade_hit          ; a blade tile at his body: the two have closed on him
+        bcc @noblade
+        jmp die
+@noblade:
+        rts
 
 ; An item is picked up (it is already off the screen).
 pickup:
@@ -1851,8 +2137,10 @@ die:
 ; ---------------------------------------------------------------------------
 ; Mode handlers: one call per frame.
 mode_play:
+        jsr blade_anim          ; the picture he is about to walk into
         jsr door_fade
         jsr get_joy
+        jsr update_slides           ; before he moves, so a platform he is about to land on can leave
         jsr update_player
         lda mode
         cmp #M_PLAY
@@ -1863,6 +2151,8 @@ mode_play:
         bne @draw
         jsr arm_under           ; bomb blocks and vanishing blocks under the feet
         jsr eat_dots
+        jsr update_buttons      ; a button he stands on (or a part rests on) sets its group off
+        jsr update_gravity      ; the parts they let go of fall
         jsr update_timed
         jsr tramp_anim
         jsr update_pegs
@@ -1879,6 +2169,8 @@ mode_play:
 
 ; Death: he pops in place (the two pop frames), then we respawn or end the game. He does not hop or fall.
 mode_dying:
+        clc
+        jsr laser_tick          ; a bolt already in flight finishes its fifth of a second
         jsr inc_mtimer
         lda #0                  ; the pop replaces a dot or an item that was still sounding
         sta sndk
@@ -2296,6 +2588,10 @@ begin_level:
         jsr clear_pm
         jsr timed_reset
         jsr load_pegs
+        jsr load_slides
+        jsr load_links
+        jsr load_blades
+        jsr blade_draw
         lda #0
         sta vx
         sta vfrac
@@ -2321,6 +2617,8 @@ begin_level:
         sta hop
         sta bn
         sta jumped
+        sta bk
+        sta dyi
         sta hdir
         sta rkind
         sta anim
@@ -2663,7 +2961,16 @@ game_colors:
         lda #$0E
         sta PCOLR1              ; white towels
         sta PCOLR2
-        rts
+        ldx pg_n
+        beq @pegc
+        dex
+@pegc1: lda pg_kind,x
+        beq @pegw
+        lda #PEG_BLUE
+        sta PCOLR1,x
+@pegw:  dex
+        bpl @pegc1
+@pegc:  rts
 
 title_colors:
         lda #$2A
@@ -2799,6 +3106,9 @@ dli:
         inc dli_n
 .endif
         ldx dli_row
+        lda pal3,x
+        cmp #LASER_RED          ; this row has a bolt: colour 3 is red for its third scan line only
+        beq @beam
         lda pal0,x
         ldy pal1,x
         sta WSYNC
@@ -2808,7 +3118,24 @@ dli:
         sta COLPF2
         lda pal3,x
         sta COLPF3
-        inx
+        jmp @adv
+@beam:  lda pal0,x
+        ldy pal1,x
+        sta WSYNC               ; scan line 0 of the row
+        sta COLPF0
+        sty COLPF1
+        lda pal2,x
+        sta COLPF2
+        lda #PAL_ICE
+        sta COLPF3
+        sta WSYNC               ; scan line 1
+        sta WSYNC               ; scan line 2, the third pixel row of the peg
+        lda #LASER_RED
+        sta COLPF3
+        sta WSYNC               ; scan line 3
+        lda #PAL_ICE
+        sta COLPF3
+@adv:   inx
         cpx #24
         bcc @keep
         ldx #1                  ; the row after the last: the next frame starts again at row 1
@@ -2858,6 +3185,8 @@ choose_frame:
         lda state               ; (locked in a chute he does not turn, whatever the joystick says)
         cmp #S_RIDE
         beq @face
+        lda dyi                 ; a jump keeps the face it left with
+        bne @face
         lda joy                 ; he looks the way he last tried to go
         and #JOY_RIGHT
         beq @nr
@@ -3235,6 +3564,24 @@ sfx_begin:
         sta snd                 ; the pattern owns the voices; a plain tone must not also play
         rts
 
+; A sliding platform took a step: a box pushed across a floor. It starts when nothing else is sounding, and its
+; body repeats for as long as the platform keeps stepping; once it stops the tail runs out. A dot, an item or a jump
+; takes over the voices, and the scrape comes back on the next step. X (the slider) is kept.
+sfx_scrape:
+        lda sndk
+        cmp #SFX_SLIDE
+        beq @on
+        ora snd                 ; free only when no pattern and no plain tone is sounding
+        bne @rts
+        lda #SFX_SLIDE
+        jmp sfx_begin
+@on:    lda sndp
+        cmp #SLIDE_TAIL
+        bcc @rts
+        lda #SLIDE_LOOP         ; the tail has begun but the platform is still moving: back into the body
+        sta sndp
+@rts:   rts
+
 ; Background flash and sound effects.
 update_fx:
         lda flash
@@ -3281,6 +3628,8 @@ sfx_play:
         beq sfx_dot_play
         cmp #SFX_JUMP
         beq sfx_jump_play
+        cmp #SFX_SLIDE
+        beq sfx_slide_play
 sfx_item_play:
         ldx sndp
         cpx #ITEM_FRAMES
@@ -3300,6 +3649,16 @@ sfx_item_play:
         bcc @b
         jmp sfx_commit
 
+; (Placed here so that every pattern's end is a short branch away.)
+sfx_stop:
+        lda #0
+        sta sndk
+        ldx #7
+@c:     sta sndhw,x
+        dex
+        bpl @c
+        jmp sfx_commit
+
 sfx_jump_play:
         ldx sndp
         cpx #JUMP_FRAMES
@@ -3312,6 +3671,25 @@ sfx_jump_play:
         tax
         ldy #0
 @b:     lda jump_fx,x
+        sta sndhw,y
+        inx
+        iny
+        cpy #8
+        bcc @b
+        jmp sfx_commit
+
+sfx_slide_play:
+        ldx sndp
+        cpx #SLIDE_FRAMES
+        bcs sfx_stop
+        inc sndp
+        txa
+        asl a
+        asl a
+        asl a
+        tax
+        ldy #0
+@b:     lda slide_fx,x
         sta sndhw,y
         inx
         iny
@@ -3339,15 +3717,6 @@ sfx_dot_play:
         lda #0                  ; the tick is two voices; a pop's crack must not hang on
         sta sndhw+5
         sta sndhw+7
-        jmp sfx_commit
-
-sfx_stop:
-        lda #0
-        sta sndk
-        ldx #7
-@c:     sta sndhw,x
-        dex
-        bpl @c
         jmp sfx_commit
 
 ; Copy sndhw to the four voices. The POKEY registers do not read back, so the copy is what a test reads.
@@ -3490,8 +3859,7 @@ arm_cell:
         lda #$60                ; the fuse being lit
         sta sndf
         lda #3
-        jsr sfx_note            ; X is the slot, and sfx_note keeps it
-        rts
+        jmp sfx_note            ; X is the slot, and sfx_note keeps it
 
 ; Write tile A into the screen cell of slot X.
 set_cell:
@@ -4225,6 +4593,1060 @@ explode:
         rts
 
 ; ---------------------------------------------------------------------------
+; Sliding platforms. Each run is wall tiles until a jump falls across it (within two tiles of its top, and a tile
+; before he reaches it). Then the run steps one tile a frame: along itself for the two directions it points, and
+; bodily sideways for the other two. It stops at a tile that is not empty, or at the screen (never the score row).
+; The fall afterwards is the ordinary one.
+load_slides:
+        ldx #7
+        lda #0
+@z:     sta lk_sl,x             ; (nothing is moved by a button until the table says so)
+        dex
+        bpl @z
+        ldx lvlidx
+        lda level_sl_lo,x
+        sta ptr
+        lda level_sl_hi,x
+        sta ptr+1
+        ldy #0
+        lda (ptr),y
+        sta sl_n
+        beq @rts
+        iny
+        ldx #0
+@rec:   lda (ptr),y
+        sta sl_c,x
+        iny
+        lda (ptr),y
+        sta sl_r,x
+        iny
+        lda (ptr),y
+        sta lk_ty               ; (bit 7 here is "a button moves it": see load_links)
+        and #$7F                ; bit 7 is "moving", and a fresh level is not
+        sta sl_a,x
+        lda lk_ty
+        and #$80
+        sta lk_sl,x
+        iny
+        inx
+        cpx sl_n
+        bcc @rec
+@rts:   rts
+
+; Byte at column tcx, row tcy. Clobbers Y and ptr.
+slide_get:
+        ldy tcy
+        lda row_lo,y
+        clc
+        adc tcx
+        sta ptr
+        lda row_hi,y
+        adc #0
+        sta ptr+1
+        ldy #0
+        lda (ptr),y
+        rts
+
+; Store A at column tcx, row tcy. Clobbers Y and ptr.
+slide_put:
+        pha
+        ldy tcy
+        lda row_lo,y
+        clc
+        adc tcx
+        sta ptr
+        lda row_hi,y
+        adc #0
+        sta ptr+1
+        pla
+        ldy #0
+        sta (ptr),y
+        rts
+
+; Cell a_fp of slider X: its column in tcx and its row in tcy.
+slide_src:
+        lda sl_a,x
+        and #$40
+        beq @col
+        lda sl_c,x
+        clc
+        adc a_fp
+        sta tcx
+        lda sl_r,x
+        sta tcy
+        rts
+@col:   lda sl_c,x
+        sta tcx
+        lda sl_r,x
+        clc
+        adc a_fp
+        sta tcy
+        rts
+
+; The cell that one would move into. C set when that cell is off the board (or on the score row).
+slide_dest:
+        jsr slide_src
+        lda pg_k
+        beq @right
+        cmp #1
+        beq @left
+        cmp #2
+        beq @down
+        lda tcy
+        cmp #2
+        bcc @bad
+        dec tcy
+        clc
+        rts
+@right: lda tcx
+        cmp #39
+        bcs @bad
+        inc tcx
+        clc
+        rts
+@left:  lda tcx
+        beq @bad
+        dec tcx
+        clc
+        rts
+@down:  lda tcy
+        cmp #23
+        bcs @bad
+        inc tcy
+        clc
+        rts
+@bad:   sec
+        rts
+
+; A cap of brick becomes plain brick. A dot that is still there stays a dot (an eaten one is already plain brick).
+slide_bare:
+        tay
+        lda tile_flags,y
+        and #F_DOT
+        beq @plain
+        tya
+        rts
+@plain: lda #T_BRICK
+        rts
+
+; Z set when the tile in A is brick, a cap of brick, or a brick with a dot. X is kept.
+slide_brickish:
+        stx tmp
+        tax
+        lda tile_canon,x
+        cmp #T_BRICK
+        php
+        ldx tmp
+        plp
+        rts
+
+; The plain brick at (tcx, tcy) gets the end cap its new neighbours call for.
+slide_recap:
+        lda #0
+        sta a_ft                ; bit 0: the left side is open. bit 1: the right side
+        lda tcx
+        beq @lopen
+        dec tcx
+        jsr slide_get
+        jsr slide_brickish
+        beq @lclose
+@lopen: lda a_ft
+        ora #1
+        sta a_ft
+@lclose:
+        jsr slide_src
+        lda tcx
+        cmp #39
+        bcs @ropen
+        inc tcx
+        jsr slide_get
+        jsr slide_brickish
+        beq @rclose
+@ropen: lda a_ft
+        ora #2
+        sta a_ft
+@rclose:
+        jsr slide_src
+        lda a_ft
+        beq @rts
+        cmp #1
+        beq @left
+        cmp #2
+        beq @right
+        lda #T_BRICK_LR
+        jmp slide_put
+@left:  lda #T_BRICK_L
+        jmp slide_put
+@right: lda #T_BRICK_R
+        jmp slide_put
+@rts:   rts
+
+; Caps on the run, after it has moved. Dots stay where they were carried.
+slide_caps:
+        lda #0
+        sta a_fp
+@next:  jsr slide_src
+        jsr slide_get
+        cmp #T_BRICK_DOT
+        beq @skip
+        cmp #T_BRICK
+        bne @skip
+        jsr slide_recap
+@skip:  inc a_fp
+        lda a_fp
+        cmp pk
+        bcc @next
+        rts
+
+; Shift the run one tile in pg_k. The cell it moves into is empty. Caps and remaining dots come along.
+slide_carry:
+        jsr sfx_scrape
+        lda pk
+        sta a_fp
+@push:  dec a_fp
+        jsr slide_src
+        jsr slide_get
+        jsr slide_bare
+        pha
+        lda a_fp
+        bne @push
+        lda #0
+        sta a_fp
+@clr:   jsr slide_src
+        lda #0
+        jsr slide_put
+        inc a_fp
+        lda a_fp
+        cmp pk
+        bcc @clr
+        lda #0
+        sta a_fp
+@put:   jsr slide_dest
+        pla
+        jsr slide_put
+        inc a_fp
+        lda a_fp
+        cmp pk
+        bcc @put
+        lda pg_k
+        beq @pr
+        cmp #1
+        beq @pl
+        cmp #2
+        beq @pd
+        dec sl_r,x
+        jmp slide_caps
+@pr:    inc sl_c,x
+        jmp slide_caps
+@pl:    dec sl_c,x
+        jmp slide_caps
+@pd:    inc sl_r,x
+        jmp slide_caps
+
+; Step slider X one tile. pg_k is its direction and pk its length. A blocked step leaves it where it is.
+slide_step:
+        lda sl_a,x
+        and #$0F
+        sta pk
+        lda sl_a,x
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        and #3
+        sta pg_k
+        lda sl_a,x
+        and #$40
+        bne @row
+        lda pg_k
+        cmp #2
+        beq @down
+        cmp #3
+        beq @gou
+        jmp @perp
+@gou:   jmp @up
+@row:   lda pg_k
+        beq @right
+        cmp #1
+        beq @left
+        jmp @perp
+@left:  lda sl_c,x
+        beq @stay
+        sec
+        sbc #1
+        sta tcx
+        lda sl_r,x
+        sta tcy
+        jsr slide_get
+        bne @stay
+        jmp slide_carry
+@stay:  rts
+@right: lda sl_c,x
+        clc
+        adc pk
+        cmp #40
+        bcs @stay
+        sta tcx
+        lda sl_r,x
+        sta tcy
+        jsr slide_get
+        bne @stay
+        jmp slide_carry
+@down:  lda sl_r,x
+        clc
+        adc pk
+        cmp #24
+        bcs @stay
+        sta tcy
+        lda sl_c,x
+        sta tcx
+        jsr slide_get
+        bne @stay
+        jmp slide_carry
+@up:    lda sl_r,x
+        cmp #2
+        bcc @stay
+        sec
+        sbc #1
+        sta tcy
+        lda sl_c,x
+        sta tcx
+        jsr slide_get
+        bne @stay
+        jmp slide_carry
+@perp:  lda #0
+        sta a_fp
+@chk:   jsr slide_dest
+        bcs @stop
+        jsr slide_get
+        bne @stop
+        inc a_fp
+        lda a_fp
+        cmp pk
+        bcc @chk
+        jmp slide_carry
+@stop:  jmp @stay
+
+; C set when slider X should start moving: he is falling from a jump, within two tiles above it, and his
+; body (or the tile he is jumping toward) crosses it. Jumping off it does not count.
+slide_arm:
+        lda state
+        cmp #S_AIR
+        bne @out
+        lda jumped
+        beq @out
+        lda jt
+        cmp #$FF
+        beq @fall
+@out:   jmp @no
+@fall:
+        lda sl_r,x
+        asl a
+        asl a
+        asl a
+        sta tcy                 ; the top of the platform
+        lda py
+        clc
+        adc #SPR_H
+        sta tcx                 ; his feet
+        lda tcy
+        cmp tcx
+        beq @no
+        bcc @no
+        sec
+        sbc tcx                 ; how far above it he still is
+        cmp #17
+        bcs @no
+        lda px
+        sta a_ft                ; left of the body
+        clc
+        adc #3
+        sta a_fp                ; right of the body
+        lda dyi
+        and #$7F
+        cmp #1
+        bne @nright
+        lda a_fp
+        clc
+        adc #4                  ; the tile he is about to reach
+        sta a_fp
+        jmp @span
+@nright:
+        cmp #2
+        bne @span
+        lda a_ft
+        sec
+        sbc #4
+        bcs @lok
+        lda #0
+@lok:   sta a_ft
+@span:  lda sl_a,x
+        and #$40
+        beq @narrow
+        lda sl_a,x
+        and #$0F
+        asl a
+        asl a                   ; a row is len tiles wide
+        jmp @wide
+@narrow:
+        lda #4                  ; a column is one tile wide
+@wide:  sta pk
+        lda sl_c,x
+        asl a
+        asl a
+        sta tcy                 ; left edge
+        clc
+        adc pk
+        sta pk                  ; right edge, exclusive
+        lda sl_x0               ; a platform he actually left does not slide
+        cmp tcy
+        bcc @cross
+        cmp pk
+        bcs @cross
+        jmp @no
+@cross: lda a_fp
+        cmp tcy
+        bcc @no
+        lda a_ft
+        cmp pk
+        bcs @no
+        sec
+        rts
+@no:    clc
+        rts
+
+update_slides:
+        ldx #0
+@lp:    cpx sl_n
+        bcs @rts
+        lda sl_a,x
+        bmi @go
+        lda lk_sl,x
+        bne @next               ; a button moves this one: a jump across it does not
+        jsr slide_arm
+        bcc @next
+        lda sl_a,x
+        ora #$80
+        sta sl_a,x
+@go:    jsr slide_step
+@next:  inx
+        bne @lp
+@rts:   rts
+
+; ---------------------------------------------------------------------------
+; Buttons and falling parts (the link layer: README.md, web/engine.js updateButtons / fire / updateGravity).
+; The level's table is: buttons (count, then column, row, length, group each), link entries (count, then four bytes each:
+; type * 16 + group, a, b, c; type 0 sets off the bomb or vanishing blocks of row b from column a, c of them, type 1 moves
+; sliding platform a, type 2 releases falling part a), falling parts (count, then column, row, width, height each).
+load_links:
+        ldx lvlidx
+        lda level_lk_lo,x
+        sta ptr
+        lda level_lk_hi,x
+        sta ptr+1
+        ldy #0
+        lda (ptr),y
+        sta lk_nb
+        iny
+        ldx #0
+        cpx lk_nb
+        bcs @nb
+@b:     lda (ptr),y
+        sta lk_c,x
+        iny
+        lda (ptr),y
+        sta lk_r,x
+        iny
+        lda (ptr),y
+        sta lk_l,x
+        iny
+        lda (ptr),y
+        sta lk_g,x
+        iny
+        lda #0
+        sta lk_d,x
+        inx
+        cpx lk_nb
+        bcc @b
+@nb:    lda (ptr),y
+        sta lk_nl
+        iny
+        tya                     ; the entries stay in the level data: remember where
+        clc
+        adc ptr
+        sta lk_p
+        lda ptr+1
+        adc #0
+        sta lk_p+1
+        lda lk_nl
+        asl a
+        asl a
+        sta lk_ty
+        tya
+        clc
+        adc lk_ty
+        tay                     ; past the entries
+        lda (ptr),y
+        sta gv_n
+        iny
+        ldx #0
+        cpx gv_n
+        bcs @rts
+@g:     lda (ptr),y
+        sta gv_c,x
+        iny
+        lda (ptr),y
+        sta gv_r,x
+        iny
+        lda (ptr),y
+        sta gv_w,x
+        iny
+        lda (ptr),y
+        sta gv_h,x
+        iny
+        lda #0
+        sta gv_on,x
+        inx
+        cpx gv_n
+        bcc @g
+@rts:   rts
+
+; Once a frame: a button is down while he stands on it (on the ground, his feet in its row, any of his columns over it) or
+; a falling part rests on it. The frame it goes down it sets its group off. It comes up when neither is so.
+update_buttons:
+        ldx #0
+@lp:    cpx lk_nb
+        bcs @rts
+        stx lk_i
+        jsr btn_held
+        bcs @down
+        lda state
+        bne @up                 ; standing only
+        lda py
+        clc
+        adc #SPR_H
+        lsr a
+        lsr a
+        lsr a
+        cmp lk_r,x
+        bne @up
+        lda px
+        lsr a
+        lsr a
+        sta tmp                 ; his left column
+        lda px
+        clc
+        adc #3
+        lsr a
+        lsr a
+        sta tmp2                ; his right column
+        lda lk_c,x
+        clc
+        adc lk_l,x              ; one past the button's last column
+        cmp tmp
+        beq @up
+        bcc @up                 ; his left column is past it
+        lda tmp2
+        cmp lk_c,x
+        bcc @up                 ; his right column is before it
+@down:  lda lk_d,x
+        bne @next
+        lda #1
+        sta lk_d,x
+        lda #T_BUTTON_DOWN
+        jsr btn_draw
+        ldx lk_i
+        lda lk_g,x
+        jsr btn_fire
+        jmp @next
+@up:    lda lk_d,x
+        beq @next
+        lda #0
+        sta lk_d,x
+        lda #T_BUTTON
+        jsr btn_draw
+@next:  ldx lk_i
+        inx
+        bne @lp
+@rts:   rts
+
+; Draw button X in tile A.
+btn_draw:
+        sta tmp
+        ldy lk_r,x
+        lda row_lo,y
+        clc
+        adc lk_c,x
+        sta ptr
+        lda row_hi,y
+        adc #0
+        sta ptr+1
+        ldy lk_l,x
+        dey
+        lda tmp
+@l:     sta (ptr),y
+        dey
+        bpl @l
+        rts
+
+; C set if a falling part rests on button X (its bottom row is the one above, and it is over some of the button).
+btn_held:
+        ldy #0
+@j:     cpy gv_n
+        bcs @no
+        lda gv_r,y
+        clc
+        adc gv_h,y
+        cmp lk_r,x
+        bne @nx
+        lda lk_c,x
+        clc
+        adc lk_l,x
+        cmp gv_c,y
+        beq @nx
+        bcc @nx                 ; the part starts at or beyond the button's end
+        lda gv_c,y
+        clc
+        adc gv_w,y
+        cmp lk_c,x
+        beq @nx
+        bcc @nx                 ; the part ends at or before the button's start
+        sec
+        rts
+@nx:    iny
+        bne @j
+@no:    clc
+        rts
+
+; Set off everything in group A: walk the link table.
+btn_fire:
+        sta lk_gn
+        lda #0
+        sta lk_e
+@e:     lda lk_e
+        lsr a
+        lsr a
+        cmp lk_nl
+        bcc @more
+        rts
+@more:  lda lk_p
+        sta ptr
+        lda lk_p+1
+        sta ptr+1
+        ldy lk_e
+        lda (ptr),y
+        sta lk_ty
+        iny
+        lda (ptr),y
+        sta lk_ta
+        iny
+        lda (ptr),y
+        sta lk_tb
+        iny
+        lda (ptr),y
+        sta lk_tc
+        lda lk_ty
+        and #$0F
+        cmp lk_gn
+        bne @next
+        lda lk_ty
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        beq @arm
+        cmp #1
+        beq @slide
+        ldx lk_ta               ; release a falling part
+        lda #1
+        sta gv_on,x
+        bne @next
+@slide: ldx lk_ta
+        lda sl_a,x
+        ora #$80
+        sta sl_a,x
+        bne @next
+@arm:   lda #0
+        sta lk_ti
+@a:     lda lk_ta
+        clc
+        adc lk_ti
+        asl a
+        asl a
+        sta tx
+        lda lk_tb
+        asl a
+        asl a
+        asl a
+        sta ty
+        jsr arm_at
+        inc lk_ti
+        lda lk_ti
+        cmp lk_tc
+        bcc @a
+@next:  lda lk_e
+        clc
+        adc #4
+        sta lk_e
+        jmp @e
+@rts:   rts
+
+; Once a frame: every released part falls a row, as one piece, unless anything at all is under it.
+update_gravity:
+        ldx #0
+@lp:    cpx gv_n
+        bcs @rts
+        lda gv_on,x
+        beq @next
+        stx lk_i
+        jsr grav_step
+        ldx lk_i
+@next:  inx
+        bne @lp
+@rts:   rts
+
+; Move falling part X down a row. It stops (and is released no more) on the bottom row or on anything that is not empty.
+; It kills him if the row it moved into overlaps his body.
+grav_step:
+        lda gv_r,x
+        clc
+        adc gv_h,x
+        cmp #24
+        bcc @in
+        jmp @stop
+@in:    tay
+        lda row_lo,y
+        clc
+        adc gv_c,x
+        sta ptr
+        lda row_hi,y
+        adc #0
+        sta ptr+1               ; the row under it
+        ldy gv_w,x
+        dey
+@chk:   lda (ptr),y
+        beq @empty
+        jmp @stop
+@empty: dey
+        bpl @chk
+        lda ptr                 ; copy its rows down, the bottom one first
+        sec
+        sbc #40
+        sta ptr
+        lda ptr+1
+        sbc #0
+        sta ptr+1
+        lda gv_h,x
+        sta lk_ti
+@row:   ldy gv_w,x
+        dey
+@cell:  lda (ptr),y
+        sty lk_ty
+        pha
+        tya
+        clc
+        adc #40
+        tay
+        pla
+        sta (ptr),y
+        ldy lk_ty
+        dey
+        bpl @cell
+        lda ptr
+        sec
+        sbc #40
+        sta ptr
+        lda ptr+1
+        sbc #0
+        sta ptr+1
+        dec lk_ti
+        bne @row
+        lda ptr                 ; the row it left (the one under ptr now)
+        clc
+        adc #40
+        sta ptr
+        lda ptr+1
+        adc #0
+        sta ptr+1
+        ldy gv_w,x
+        dey
+        lda #0
+@z:     sta (ptr),y
+        dey
+        bpl @z
+        inc gv_r,x
+        lda gv_c,x              ; does it overlap his body now?
+        asl a
+        asl a
+        sta lk_tb               ; left edge, pixels
+        lda px
+        clc
+        adc #3
+        cmp lk_tb
+        bcc @rts
+        lda gv_w,x
+        asl a
+        asl a
+        clc
+        adc lk_tb
+        sta lk_tc               ; right edge, exclusive
+        lda px
+        cmp lk_tc
+        bcs @rts
+        lda gv_r,x
+        asl a
+        asl a
+        asl a
+        sta lk_tb               ; top edge
+        lda py
+        clc
+        adc #15
+        cmp lk_tb
+        bcc @rts
+        lda gv_h,x
+        asl a
+        asl a
+        asl a
+        clc
+        adc lk_tb
+        sta lk_tc
+        lda py
+        cmp lk_tc
+        bcs @rts
+        jmp die
+@stop:  lda #0
+        sta gv_on,x
+@rts:   rts
+
+; ---------------------------------------------------------------------------
+; Blades: a 7-tile hazard. Each wedge walks in from its end, two pixels a tenth of a second, then back out.
+; They sit open for two seconds first. A delay is half-seconds after the first blade; none matches the first.
+; The ride is 8 half-seconds: open, open, closing, shut, shut, opening, open, open. Touching a blade tile kills.
+load_blades:
+        lda #0
+        sta bl_f
+        sta bl_h
+        sta bl_s
+        ldx lvlidx
+        lda level_bl_lo,x
+        sta ptr
+        lda level_bl_hi,x
+        sta ptr+1
+        ldy #0
+        lda (ptr),y
+        sta bl_n
+        beq @rts
+        ldy #3                  ; the first record's delay
+        lda (ptr),y
+        cmp #$FF
+        bne @base
+        lda #0
+@base:  sta bl_a
+        ldx #0
+        ldy #1
+@rec:   lda (ptr),y
+        sta bl_c,x
+        iny
+        lda (ptr),y
+        sta bl_r,x
+        iny
+        lda (ptr),y
+        iny
+        cmp #$FF
+        bne @off
+        lda bl_a
+@off:   and #7                  ; half-seconds after the first blade
+        sta tmp
+        asl a
+        asl a
+        clc
+        adc tmp                 ; the same delay in tenths of a second (0 .. 35)
+        sta bl_o,x
+        inx
+        cpx bl_n
+        bcc @rec
+@rts:   rts
+
+blade_anim:
+        lda bl_n
+        beq @out
+        inc bl_f
+        lda fps                 ; a tenth of a second, in frames (fps/10)
+        ldx #0
+        sec
+@div:   sbc #10
+        bcc @tenth
+        inx
+        bcs @div
+@tenth: cpx bl_f
+        beq @step
+        bcs blade_draw          ; not a tenth yet
+@step:  lda #0
+        sta bl_f
+        lda bl_s
+        cmp #36                 ; longer than a 7 half-second delay, so every blade has joined the cycle
+        bcs @h
+        inc bl_s
+@h:     inc bl_h
+        lda bl_h
+        cmp #BLADE_LEN
+        bcc blade_draw
+        lda #0
+        sta bl_h
+        jmp blade_draw
+@out:   rts
+blade_draw:
+        lda bl_n
+        beq @rts
+        ldx #0
+@one:   cpx bl_n
+        bcs @rts
+        stx bl_i
+        lda bl_s
+        cmp bl_o,x
+        bcc @open               ; the level has not been going long enough for this delay, so it is still open
+        lda bl_o,x
+        cmp #BLADE_LEN
+        bcc @mod
+        sbc #BLADE_LEN          ; 30 and 35 tenths wrap once
+@mod:   sta tmp
+        lda bl_h
+        sec
+        sbc tmp
+        bcs @got
+        adc #BLADE_LEN
+        jmp @got
+@open:  lda #0
+@got:   sta tmp
+        ldy #0
+@cell:  sty bl_a
+        lda tmp
+        asl a
+        asl a
+        asl a
+        sec
+        sbc tmp                 ; phase * 7 (BLADE_W)
+        clc
+        adc bl_a
+        tax
+        lda blade_pic,x
+        pha
+        ldx bl_i
+        lda bl_c,x
+        clc
+        adc bl_a
+        sta tmp2                ; column
+        lda bl_r,x
+        tax
+        lda row_lo,x
+        clc
+        adc tmp2
+        sta ptr
+        lda row_hi,x
+        adc #0
+        sta ptr+1
+        pla
+        ldy #0
+        sta (ptr),y
+        ldy bl_a
+        iny
+        cpy #BLADE_W
+        bcc @cell
+        ldx bl_i
+        inx
+        cpx bl_n
+        bcc @one
+@rts:   rts
+
+; A is how far he fell (pixels) and he is down. C set if a blade hazard lay in his column, in a row between where the fall
+; began and where his feet are now: he fell through it, and that landing is safe from any height.
+through_blades:
+        sta tmp
+        lda py
+        sec
+        sbc tmp
+        clc
+        adc #15
+        lsr a
+        lsr a
+        lsr a
+        sta tmp                 ; the row his feet were in when it began
+        lda py
+        clc
+        adc #15
+        lsr a
+        lsr a
+        lsr a
+        sta tmp2                ; and the row they are in now
+        lda px
+        clc
+        adc #2
+        lsr a
+        lsr a
+        sta tcx                 ; his column
+        ldx bl_n
+@next:  dex
+        bmi @no
+        lda bl_r,x
+        cmp tmp
+        bcc @next               ; the hazard is above where he started
+        cmp tmp2
+        beq @row
+        bcs @next               ; or below where he landed
+@row:   lda tcx
+        sec
+        sbc bl_c,x
+        bcc @next               ; left of it
+        cmp #BLADE_W
+        bcs @next               ; right of it
+        sec
+        rts
+@no:    clc
+        rts
+
+; C set if a blade tile overlaps his body. get_tile spends X, so the probe index is kept on the stack.
+blade_hit:
+        ldx #0
+@h:     txa
+        pha
+        lda px
+        sta tx
+        lda py
+        clc
+        adc blade_dy,x
+        sta ty
+        jsr get_tile
+        cmp #T_BLADE
+        beq @yes
+        pla
+        tax
+        pha
+        lda px
+        clc
+        adc #3
+        sta tx
+        lda py
+        clc
+        adc blade_dy,x
+        sta ty
+        jsr get_tile
+        cmp #T_BLADE
+        beq @yes
+        pla
+        tax
+        inx
+        cpx #2
+        bcc @h
+        clc
+        rts
+@yes:   pla
+        sec
+        rts
+
+blade_dy:
+        .byte 8, 15
+
+; ---------------------------------------------------------------------------
 ; Pegs (Player 1 and 2): each sweeps along its block, pausing at the ends, and carries along any
 ; player it overlaps from behind. Jump over it, or leave by a ladder.
 load_pegs:
@@ -4257,12 +5679,22 @@ load_pegs:
         lda (ptr),y
         sta pg_dir,x
         iny
+        lda (ptr),y
+        sta pg_kind,x
+        iny
+        lda #0
+        sta lz_t,x
         lda #PEG_WAIT
         sta pg_wait,x
         inx
         cpx pg_n
         bcc @peg
-        ldx #0                  ; draw the peg shapes (they never change shape or height)
+        ldx #7                  ; glyph 127 is the bolt (one row); the level wipe borrows it for the bubble
+        lda #0
+@zg:    sta CHARSET_ADDR + 127 * 8,x
+        dex
+        bpl @zg
+        ldx #0                  ; draw the peg shapes (a peg's picture depends on its direction)
 @draw:  stx pg_i
         txa
         clc
@@ -4283,6 +5715,7 @@ load_pegs:
         clc
         adc #48
         sta HPOSP1,x
+        jsr peg_face
         inx
         cpx pg_n
         bcc @draw
@@ -4296,25 +5729,36 @@ update_pegs:
 @peg:   lda pg_wait,x
         beq @mv
         dec pg_wait,x
+        lda pg_wait,x
+        and #$7F
+        bne @push               ; still resting, still facing the way it arrived
+        lda pg_wait,x
+        bne @turn               ; bit 7: this rest ends in a turn, before it steps off
         jmp @push
 @mv:    lda gtick               ; half a pixel per frame
         and #1
         bne @push
+        jsr peg_blocked         ; a platform that has shrunk under it since the last step: rest here instead
+        bcs @end
         lda pg_x,x
         clc
         adc pg_dir,x
         sta pg_x,x
-        cmp pg_max,x
-        beq @end
-        cmp pg_min,x
-        bne @push
-@end:   lda #PEG_WAIT           ; at the end of the block: rest, then turn round
+        jsr peg_blocked
+        bcc @push
+@end:   lda #(PEG_WAIT | $80)   ; rest, still facing the way it arrived. Bit 7: turn when the rest ends
         sta pg_wait,x
         jsr peg_push            ; (one last push the way it was going, so that whoever is ahead of it at the end of
                                 ; the platform is carried off the end and not left on its last pixel)
+        jmp @push
+@turn:  lda #0                  ; the rest is over: face the other way, then the next step moves that way
+        sta pg_wait,x           ; (unless the platform has grown past this end during the rest: then straight on)
+        jsr peg_blocked
+        bcc @push
         lda pg_dir,x
         eor #$FE                ; 1 <-> $FF
         sta pg_dir,x
+        jsr peg_face
 @push:  lda pg_x,x
         clc
         adc #48
@@ -4323,7 +5767,74 @@ update_pegs:
         inx
         cpx pg_n
         bcc @peg
-@rts:   rts
+@rts:   sec                     ; play: a peg that has him in its line may start a burst
+        jmp laser_tick
+
+; A peg walks the platform as it is now, not as it was when the level began: a block that explodes or vanishes, or a
+; sliding platform that moves away, shortens the patrol, and one that slides up to it lengthens it. On every tile
+; boundary the peg looks at the column ahead; that column ends the run if its row has a solid in it (a wall) or there is
+; nothing to stand on under it. The floor is any tile you can put in a map except an item and the exit door: solid,
+; one-way, a ladder, a spike, a chute or a blade (an empty space, an item, the door, a bomb's flash and a laser bolt are
+; not). The screen edge ends it too. (pg_min and pg_max are only where the level starts it and the editor draws it.)
+; Carry set: blocked (rest, then turn). X is the peg and comes back unchanged.
+peg_blocked:
+        lda pg_x,x
+        and #3
+        bne @no                 ; between two columns: it has already decided to cross
+        lda pg_x,x
+        lsr a
+        lsr a                   ; its column (the shifted-out bits were 0: carry is clear)
+        ldy pg_dir,x
+        bmi @l
+        adc #1
+        bne @c
+@l:     sec
+        sbc #1
+@c:     sta tmp
+        cmp #40
+        bcs @yes                ; off the screen (the column before 0 is $FF)
+        lda pg_y,x
+        lsr a
+        lsr a
+        lsr a
+        tay                     ; its row
+        lda row_lo,y
+        sta ptr
+        lda row_hi,y
+        sta ptr+1
+        ldy tmp
+        lda (ptr),y
+        tay
+        lda tile_flags,y
+        lsr a
+        bcs @yes                ; a solid in the way
+        lda ptr                 ; the row under it
+        clc
+        adc #40
+        sta ptr
+        bcc @f
+        inc ptr+1
+@f:     ldy tmp
+        lda (ptr),y
+        tay
+        lda tile_flags,y
+        and #3                  ; solid or one-way
+        bne @no
+        lda tile_canon,y
+        cmp #T_LADDER
+        beq @no
+        cmp #T_SPIKE
+        beq @no
+        cmp #T_SLIDE_R
+        beq @no
+        cmp #T_SLIDE_L
+        beq @no
+        cmp #T_BLADE
+        beq @no
+@yes:   sec
+        rts
+@no:    clc
+        rts
 
 ; Push the player along if peg X is beside his feet and the player is ahead of the peg. The push carries him clear of
 ; the peg in one go (up to 4 pixels, the peg is 4 wide), so a belt or ice dragging him back (up to 2 pixels a frame) never
@@ -4390,6 +5901,274 @@ peg_push:
         bne @left
 @done:  ldx pg_i
 @no:    rts
+
+; A peg's art faces left (its face is the outer column with the one blank pixel), and that picture is the one it keeps
+; while it points left. Pointing right, the right three columns of that cell turn over in place (the towel stays in
+; its own cell), and the picture changes when it turns, before the step in the new direction. Every peg does this.
+; X is the peg and comes back unchanged.
+peg_face:
+        stx pg_i
+        lda pg_dir,x
+        and #$80
+        sta tmp                     ; $80 = left, the drawn shape; 0 = right, mirrored
+        txa
+        clc
+        adc #>(PM0Y + $100)
+        sta ptr+1
+        lda #<(PM0Y + $100)
+        sta ptr
+        ldy pg_y,x
+        ldx #0
+@s:     lda tmp
+        bne @n
+        lda peg_shape_r,x
+        jmp @w
+@n:     lda peg_shape,x
+@w:     sta (ptr),y
+        iny
+        inx
+        cpx #8
+        bcc @s
+        ldx pg_i
+        rts
+
+; Carry into here is the "may start a burst" flag (set in play, clear while he is dying). A burst is a fifth of a
+; second. It starts when a laser peg is moving toward him and his body crosses any of the peg's eight lines, and it
+; does not start again until that stops being true.
+laser_tick:
+        lda #0
+        rol a
+        sta lz_arm
+        lda pg_n
+        beq @rts
+        jsr laser_clear
+        ldx #0
+@peg:   cpx pg_n
+        bcs @rts
+        lda pg_kind,x
+        beq @next
+        jsr laser_one
+@next:  inx
+        jmp @peg
+@rts:   rts
+
+laser_clear:
+        ldx #0
+@p:     cpx pg_n
+        bcs @g
+        lda pg_kind,x
+        beq @n
+        lda pg_y,x
+        lsr a
+        lsr a
+        lsr a
+        tay
+        lda #PAL_ICE
+        sta pal3,y
+        jsr laser_wipe
+@n:     inx
+        jmp @p
+@g:     lda #0
+        sta CHARSET_ADDR + 127 * 8 + 2
+        rts
+
+; Y = row. Rub out last frame's bolt on that row. X comes back.
+laser_wipe:
+        stx pg_i
+        tya
+        tax
+        lda row_lo,x
+        sta ptr
+        lda row_hi,x
+        sta ptr+1
+        lda #COLS
+        sta tmp
+@c:     ldy #0
+        lda (ptr),y
+        cmp #LASER_BYTE
+        bne @k
+        lda #0
+        sta (ptr),y
+@k:     inc ptr
+        bne @same
+        inc ptr+1
+@same:  dec tmp
+        bne @c
+        ldx pg_i
+        rts
+
+laser_one:
+        stx pg_i
+        jsr laser_aligned
+        beq @on
+        lda #0
+        ldx pg_i
+        sta lz_t,x
+        rts
+@on:    ldx pg_i
+        lda lz_t,x
+        and #$7F
+        bne @paint
+        lda lz_t,x
+        bmi @rts                    ; already fired for this alignment
+        lda lz_arm
+        beq @rts
+        jsr frames_fifth
+        ldx pg_i
+        ora #$80
+        sta lz_t,x
+@paint: jsr laser_paint
+        ldx pg_i
+        lda lz_t,x
+        and #$7F
+        sec
+        sbc #1
+        beq @latch
+        ora #$80
+        sta lz_t,x
+        rts
+@latch: lda #$80
+        sta lz_t,x
+@rts:   rts
+
+; Z set when peg X is moving toward the player and his body crosses the peg's eight lines.
+laser_aligned:
+        lda py
+        clc
+        adc #15
+        cmp pg_y,x
+        bcc @no
+        lda pg_y,x
+        clc
+        adc #7
+        cmp py
+        bcc @no
+        lda pg_wait,x
+        bne @no
+        lda pg_dir,x
+        bmi @left
+        lda px
+        cmp pg_x,x
+        bcc @no
+        lda #0
+        rts
+@left:  lda pg_x,x
+        cmp px
+        bcc @no
+        lda #0
+        rts
+@no:    lda #1
+        rts
+
+; A in the low bits: how many frames a fifth of a second is (10 at 50Hz, 12 at 60). X comes back.
+frames_fifth:
+        txa
+        pha
+        lda fps
+        ldx #0
+        sec
+@d:     sbc #5
+        bcc @t
+        inx
+        bcs @d
+@t:     txa
+        sta tmp
+        pla
+        tax
+        lda tmp
+        rts
+
+; Draw peg pg_i's bolt from its column in the direction it is moving, until a playfield byte, and kill him if he
+; and the bolt share a pixel. The bolt is glyph 127's third row, coloured red for that one scan line.
+laser_paint:
+        ldx pg_i
+        lda pg_y,x
+        lsr a
+        lsr a
+        lsr a
+        sta pg_k
+        tay
+        lda #LASER_RED
+        sta pal3,y
+        lda #$FF
+        sta CHARSET_ADDR + 127 * 8 + 2
+        lda pg_x,x
+        lsr a
+        lsr a
+        sta tmp
+        lda pg_dir,x
+        bmi @left
+@right: lda tmp
+        cmp #COLS
+        bcs @rts
+        jsr cell_blocks
+        beq @rts
+        jsr paint_cell
+        inc tmp
+        jmp @right
+@left:  lda tmp
+        cmp #COLS
+        bcs @rts
+        jsr cell_blocks
+        beq @rts
+        jsr paint_cell
+        dec tmp
+        lda tmp
+        cmp #$FF
+        bne @left
+@rts:   rts
+
+; Z set if the cell at column tmp, row pg_k is not empty. Leaves ptr on that cell.
+cell_blocks:
+        ldx pg_k
+        lda row_lo,x
+        clc
+        adc tmp
+        sta ptr
+        lda row_hi,x
+        adc #0
+        sta ptr+1
+        ldy #0
+        lda (ptr),y
+        beq @open
+        lda #0
+        rts
+@open:  lda #1
+        rts
+
+paint_cell:
+        lda #LASER_BYTE
+        ldy #0
+        sta (ptr),y
+        lda tmp
+        asl a
+        asl a
+        sta tmp2
+        lda px
+        clc
+        adc #3
+        cmp tmp2
+        bcc @no
+        lda tmp2
+        clc
+        adc #3
+        cmp px
+        bcc @no
+        ldx pg_i
+        lda pg_y,x
+        clc
+        adc #2
+        cmp py
+        bcc @no
+        sta tmp2
+        lda py
+        clc
+        adc #15
+        cmp tmp2
+        bcc @no
+        jsr die
+@no:    ldx pg_i
+        rts
 
 ; ---------------------------------------------------------------------------
 ; Conveyor belts: one bright pixel marches across each belt tile (right or left, at the belt's own
@@ -4878,11 +6657,31 @@ row_hi: .repeat 24, i
         .byte >(SCREEN + i * 40)
         .endrepeat
 
+; One row per tenth of a second. The first 20 rows are the blades sitting open (2 seconds). Then the
+; point of each wedge walks in, two pixels a tenth, they meet, and it walks back out. 0 is the gap.
+; A wedge's tiles grow A (2 pixels), plain (4, pointed), C (6), E (full); the right one has the mirror frames.
+blade_pic:
+        .repeat 20
+        .byte T_BLADE_A, 0, 0, 0, 0, 0, T_BLADE_B
+        .endrepeat
+        .byte T_BLADE, 0, 0, 0, 0, 0, T_BLADE_R
+        .byte T_BLADE_C, T_BLADE_A, 0, 0, 0, T_BLADE_B, T_BLADE_D
+        .byte T_BLADE_E, T_BLADE, 0, 0, 0, T_BLADE_R, T_BLADE_E
+        .byte T_BLADE_E, T_BLADE_C, T_BLADE_A, 0, T_BLADE_B, T_BLADE_D, T_BLADE_E
+        .byte T_BLADE_E, T_BLADE_E, T_BLADE, 0, T_BLADE_R, T_BLADE_E, T_BLADE_E
+        .byte T_BLADE_E, T_BLADE_E, T_BLADE_C, T_BLADE_X, T_BLADE_D, T_BLADE_E, T_BLADE_E
+        .byte T_BLADE_E, T_BLADE_E, T_BLADE, 0, T_BLADE_R, T_BLADE_E, T_BLADE_E
+        .byte T_BLADE_E, T_BLADE_C, T_BLADE_A, 0, T_BLADE_B, T_BLADE_D, T_BLADE_E
+        .byte T_BLADE_E, T_BLADE, 0, 0, 0, T_BLADE_R, T_BLADE_E
+        .byte T_BLADE_C, T_BLADE_A, 0, 0, 0, T_BLADE_B, T_BLADE_D
+        .byte T_BLADE, 0, 0, 0, 0, 0, T_BLADE_R
+.assert * - blade_pic = BLADE_LEN * BLADE_W, error, "BLADE_LEN is the number of rows in blade_pic"
+
 pow_lo: .byte <10000, <1000, <100, <10, <1
 pow_hi: .byte >10000, >1000, >100, >10, >1
 
 ; Pixels the player rises on each frame of a jump (0 ends the rise).
-jump_dy: .byte 3,3,3,3,3,2,2,2,2,1,1,1,0
+jump_dy: .byte 3,3,2,3,3,3,3,3,2,2,2,2,1,1,1,0   ; 34 pixels: one tile higher than the old 26
 
 ; The trampoline's rubber band: the amplitude on each step of the animation (0 plain, 1..3 sag, 4 taut), $FF ends it:
 ; down, hold, back up, spring past plain (taut), a smaller sag, taut again, settled.
@@ -4929,19 +6728,49 @@ item_fx:
         .byte $00, $00, $00, $00, $00, $00, $0C, $A2
         .assert * - item_fx = ITEM_FRAMES * 8, error, "the item sound must be ITEM_FRAMES frames of 8 bytes"
 
-; The jump, and a trampoline bounce. Six frames, eight bytes each, written straight to AUDF1..AUDC4.
-; Voices 1 and 2 are pure tones a fifth apart, a minor third lower than the first version of this
-; leap, and they rise. Voices 3 and 4 are the space echo: the lead again, two frames late and a few
-; steps flat, then the same echo once more, later and flatter still, so the spare channels trail off
-; behind the jump.
+; The jump, and a trampoline bounce: the 8-bit boing, shortened. One pure tone on voice 1, the same
+; rising sweep as that spring (about 400 Hz up to about 1100 Hz) packed into JUMP_FRAMES frames instead
+; of the full second, fading as it climbs. The other voices stay quiet.
 jump_fx:
-        .byte $43, $A8, $65, $A6, $00, $00, $00, $00
-        .byte $30, $AB, $49, $A8, $00, $00, $00, $00
-        .byte $1D, $AC, $2C, $A9, $46, $A5, $00, $00
-        .byte $11, $AB, $1A, $A8, $33, $A4, $49, $A3
-        .byte $16, $A6, $21, $A4, $20, $A3, $36, $A2
-        .byte $1B, $A3, $00, $00, $14, $A2, $23, $A1
+        .byte $4D, $AC, $00, $00, $00, $00, $00, $00
+        .byte $48, $AB, $00, $00, $00, $00, $00, $00
+        .byte $42, $AA, $00, $00, $00, $00, $00, $00
+        .byte $3D, $AA, $00, $00, $00, $00, $00, $00
+        .byte $39, $A9, $00, $00, $00, $00, $00, $00
+        .byte $34, $A8, $00, $00, $00, $00, $00, $00
+        .byte $31, $A7, $00, $00, $00, $00, $00, $00
+        .byte $2D, $A6, $00, $00, $00, $00, $00, $00
+        .byte $2A, $A6, $00, $00, $00, $00, $00, $00
+        .byte $26, $A5, $00, $00, $00, $00, $00, $00
+        .byte $24, $A4, $00, $00, $00, $00, $00, $00
+        .byte $21, $A3, $00, $00, $00, $00, $00, $00
+        .byte $1E, $A2, $00, $00, $00, $00, $00, $00
+        .byte $1C, $A1, $00, $00, $00, $00, $00, $00
         .assert * - jump_fx = JUMP_FRAMES * 8, error, "the jump sound must be JUMP_FRAMES frames of 8 bytes"
+
+; A sliding platform: a heavy box shoved along a floor. Voice 1 is the grit (white noise), its pitch and loudness
+; wandering from frame to frame the way a rough floor does. Voice 2 is the wood's low thrum (the 4-bit buzz at about
+; 50 Hz). Voice 3 is the dull knock of the first shove and, at the end, of the box settling. Frames 0-1 are the
+; shove, 2-9 the body (it repeats while the platform moves, its frames are uneven so the loop does not tick), 10-15
+; the tail, fading as the platform comes to rest.
+slide_fx:
+        .byte $40, $87, $00, $00, $E0, $AA, $00, $00
+        .byte $38, $86, $30, $C4, $E8, $A6, $00, $00
+        .byte $34, $88, $30, $C5, $00, $00, $00, $00
+        .byte $3C, $85, $34, $C3, $00, $00, $00, $00
+        .byte $30, $89, $2E, $C6, $00, $00, $00, $00
+        .byte $40, $84, $34, $C3, $00, $00, $00, $00
+        .byte $36, $87, $30, $C5, $00, $00, $00, $00
+        .byte $2C, $89, $2C, $C6, $00, $00, $00, $00
+        .byte $3A, $85, $32, $C4, $00, $00, $00, $00
+        .byte $32, $88, $2E, $C5, $00, $00, $00, $00
+        .byte $44, $86, $36, $C4, $00, $00, $00, $00
+        .byte $4C, $84, $3C, $C3, $F0, $A8, $00, $00
+        .byte $50, $83, $00, $00, $F0, $A5, $00, $00
+        .byte $58, $82, $00, $00, $00, $00, $00, $00
+        .byte $60, $81, $00, $00, $00, $00, $00, $00
+        .byte $68, $81, $00, $00, $00, $00, $00, $00
+        .assert * - slide_fx = SLIDE_FRAMES * 8, error, "the scrape must be SLIDE_FRAMES frames of 8 bytes"
 
 clear_notes: .byte $79,$5F,$4B,$3C
 
@@ -4961,7 +6790,8 @@ slick_fmask: .byte 1,0
 
 probe_dx:  .byte 2,0,3                  ; where under the feet to look: middle, left, right
 ; A bath towel: a folded top, a tucked middle, a stripe, and a fringe. It still sweeps the platform.
-peg_shape: .byte $7C,$7C,$38,$7C,$54,$7C,$7C,$54
+peg_shape: .byte $70,$70,$30,$70,$50,$70,$70,$50   ; the towel, in the peg's own cell (the right three columns)
+peg_shape_r: .byte $70,$70,$60,$70,$50,$70,$70,$50   ; those three columns reversed in place: a peg moving right
 nb_dc:     .byte $FF,1,0,0              ; the four neighbours of a block: left, right, up, down
 nb_dr:     .byte 0,0,$FF,1
 wrap_tab:  .byte LEVEL_COUNT,DEMO_LEVELS
@@ -4987,7 +6817,7 @@ str_demo:    STR "DEMO "
 str_left:    STR "LEFT"
 str_press:   STR "PRESS FIRE TO START"
 str_press2:  STR "PRESS FIRE"
-str_newhi:   STR "NEW HIGH SCORE!"
+str_newhi:   STR "NEW HIGH SCORE"
 str_hiscore: STR "HI-SCORE"
 str_over:    STR "game over"
 str_blank5:  BLANK 5

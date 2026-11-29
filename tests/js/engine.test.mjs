@@ -2,10 +2,10 @@
 // input on the 6502 code and on this engine and compares them.) Run with: node --test tests/js
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { JOY, MODE, STATE, FRAME, BOUNCE_N, TRAMP_AMP } from '../../web/engine.js';
-import { compileLevel } from '../../web/model.js';
+import { JOY, MODE, STATE, FRAME, BOUNCE_N, TRAMP_AMP, BLADE_W, BLADE_PIC } from '../../web/engine.js';
+import { compileLevel } from '../../web/model.mjs';
 import { Game } from '../../web/engine.js';
-import { dissolveFrame } from '../../web/render.js';
+import { dissolveFrame, PEG_SHAPE, PEG_SHAPE_R } from '../../web/render.js';
 import { room, play, run, tables, vertical } from './helpers.mjs';
 
 const T = tables.T;
@@ -37,15 +37,67 @@ test('walls stop you', () => {
   assert.equal(g.px, 12 * 4 - 4);
 });
 
-test('a jump rises 26 pixels and lands again', () => {
+test('a sideways jump keeps its direction until he lands', () => {
+  const g = play(room());
+  g.px = 40;
+  g.py = FLOOR_Y;
+  g.step(JOY.RIGHT | JOY.FIRE);
+  const left = g.px;
+  run(g, 12, JOY.LEFT);
+  assert.equal(g.px, left + 8, 'the jump keeps its direction, and holding left does not turn it around');
+  assert.equal(g.face, 1);
+  assert.equal(g.state, STATE.AIR);
+  while (g.state === STATE.AIR && g.mode === MODE.PLAY) g.step(JOY.LEFT);
+  assert.equal(g.state, STATE.GROUND);
+  const landed = g.px;
+  g.step(JOY.LEFT);
+  assert.equal(g.px, landed - 1, 'the stick works again once he has landed');
+
+  const up = play(room());
+  up.px = 40;
+  up.py = FLOOR_Y;
+  up.step(JOY.FIRE);
+  assert.equal(up.px, 40);
+  up.step(JOY.RIGHT);
+  up.step(JOY.LEFT);
+  assert.equal(up.state, STATE.AIR);
+  assert.equal(up.px, 40, 'a jump cannot be steered');
+});
+
+test('a sideways jump keeps walking pace below the height it left', () => {
+  const g = play(room({ '21,2': '.', '16,5': '@', '18,3': '####' }));
+  const start = g.px;
+  g.step(JOY.RIGHT | JOY.FIRE);
+  let rose = false;
+  let crossed = null;
+  for (let i = 0; i < 80 && g.state === STATE.AIR; i++) {
+    if (g.py < g.fbase) rose = true;
+    if (rose && g.py >= g.fbase) {
+      crossed = g.px;
+      break;
+    }
+    g.step(JOY.LEFT);
+  }
+  assert.ok(rose, 'he rises above the ledge');
+  assert.equal(g.state, STATE.AIR, 'he is still in the air when he comes back down to the ledge');
+  assert.ok(crossed > start, 'the jump carries him sideways while he is above the ledge');
+  const y = g.py;
+  g.step(JOY.LEFT);
+  g.step(JOY.RIGHT);
+  assert.equal(g.px, crossed + 1, 'below that height the jump still carries him, and the stick does not turn him');
+  assert.ok(g.py > y, 'he keeps falling');
+  assert.equal(g.dyi, 1);
+});
+
+test('a jump rises 34 pixels and lands again', () => {
   const g = play(room());
   g.step(JOY.FIRE);
   let top = g.py;
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 80; i++) {
     g.step(0);
     top = Math.min(top, g.py);
   }
-  assert.equal(FLOOR_Y - top, 26);
+  assert.equal(FLOOR_Y - top, 34);
   assert.deepEqual([g.py, g.state], [FLOOR_Y, STATE.GROUND]);
 });
 
@@ -62,14 +114,14 @@ test('he floats down slower than he rises (a pixel a frame to begin with) and `f
   const apex = ys.indexOf(Math.min(...ys));
   const down = ys.slice(apex);
   const steps = down.slice(1).map((y, i) => y - down[i]).filter((d) => d); // (not the frame at the apex, nor the landing one)
-  assert.equal(steps.reduce((a, b) => a + b), 26);
+  assert.equal(steps.reduce((a, b) => a + b), 34);
   assert.ok(steps.every((d) => d === 1 || d === 2) && steps[0] === 1, `1 pixel a frame to begin with, never more than 2: ${steps}`);
   assert.ok(steps.length >= apex + 4, `${apex} frames up, ${steps.length} down`);
   assert.equal(falls[falls.length - 1], 0, 'and is zero again on the ground');
 });
 
-test('a fall of 64 pixels is survived, 65 kills (the lethal distance is in pixels, not frames)', () => {
-  for (const [dist, dies] of [[64, false], [65, true]]) {
+test('a fall of 7 tiles (56 pixels) is survived, 57 kills (the lethal distance is in pixels, not frames)', () => {
+  for (const [dist, dies] of [[56, false], [57, true]]) {
     const g = play(room({ '8,2': '###' }));
     g.px = 8;
     g.py = FLOOR_Y - dist;
@@ -147,6 +199,72 @@ test('an item is collected at his level only: walking under it or jumping up thr
   assert.equal(up.state, STATE.AIR);
   assert.equal(up.score, 0, 'rising through it collects nothing');
   assert.ok(seen.every((l) => l === 3));
+});
+
+test('a jump arc is the same through a ladder, a stair and a chute', () => {
+  const trace = (edit, joy = JOY.RIGHT | JOY.FIRE) => {
+    const g = play(room(edit));
+    g.px = 40;
+    g.py = FLOOR_Y;
+    const path = [];
+    g.step(joy);
+    path.push([g.px, g.py, g.state]);
+    while (g.state === STATE.AIR && path.length < 90) {
+      g.step(joy & ~JOY.FIRE);
+      path.push([g.px, g.py, g.state]);
+    }
+    return path;
+  };
+  const open = trace({});
+  // beside the arc, not under the feet when he comes down: none of these is a landing
+  for (const edit of [
+    { '19,18': 'H', '20,18': 'H', '21,18': 'H', '22,18': 'H' },
+    { '22,18': 'S' },
+    { '18,18': '\\', '19,18': '\\', '20,18': '\\', '21,18': '\\', '22,18': '\\' },
+  ]) {
+    assert.deepEqual(trace(edit), open);
+  }
+  const held = trace({ '20,22': 'H', '21,22': 'H', '22,22': 'H' }, JOY.RIGHT | JOY.UP | JOY.FIRE);
+  assert.deepEqual(held, open, 'holding up does not pull the jump onto the ladder');
+  assert.ok(held.every((p) => p[2] !== STATE.CLIMB));
+  // under the feet, including the top of the ladder: crossing it must not stop the jump or ride the column down
+  for (const edit of [
+    { '19,12': 'H', '20,12': 'H', '21,12': 'H', '22,12': 'H' },
+    { '19,12': '\\', '20,12': '\\', '21,12': '\\', '22,12': '\\' },
+    { '19,12': '/', '20,12': '/', '21,12': '/', '22,12': '/' },
+  ]) {
+    assert.deepEqual(trace(edit), open);
+    assert.deepEqual(trace(edit, JOY.RIGHT | JOY.UP | JOY.FIRE), open);
+  }
+});
+
+test('a fall still stands on the top of a ladder', () => {
+  const g = play(room({ '21,8': 'H', '22,8': 'H' }));
+  g.px = 8 * 4;
+  g.py = FLOOR_Y - 16;
+  g.state = STATE.AIR;
+  g.jt = 0xff;
+  g.jumped = 0;
+  while (g.state === STATE.AIR && g.mode === MODE.PLAY) g.step(0);
+  assert.equal(g.state, STATE.GROUND);
+  assert.equal(g.py, FLOOR_Y - 16);
+});
+
+test('a flat sideways jump moves at walking pace, and four tiles up is in reach', () => {
+  const g = play(room());
+  g.px = 40;
+  g.py = FLOOR_Y;
+  g.step(JOY.RIGHT | JOY.FIRE);
+  while (g.state === STATE.AIR) g.step(JOY.LEFT);
+  assert.equal(g.px - 40, 26, 'thirteen pixels across every twenty frames, for the whole jump');
+  assert.equal(g.py, FLOOR_Y);
+
+  const high = play(room({ '19,12': '####' })); // four tiles above the floor
+  high.px = 40;
+  high.py = FLOOR_Y;
+  high.step(JOY.RIGHT | JOY.FIRE);
+  while (high.state === STATE.AIR) high.step(0);
+  assert.equal(high.py, FLOOR_Y - 32, 'standing on the higher platform');
 });
 
 test('landing on the ledge, at the level of its item, collects it', () => {
@@ -266,6 +384,71 @@ test('spikes kill, and the death animation ends in a new life', () => {
   assert.deepEqual([g.px, g.py], [8, FLOOR_Y]);
 });
 
+test('blades are safe in the middle until they meet, and a later one can lag the first', () => {
+  const die = play(room({ '21,8': '##########', '20,10': 'BBBBBBB' }));
+  die.px = 13 * 4;
+  die.py = 21 * 8 - 16;
+  die.step(0);
+  assert.equal(die.deaths, 0, 'the open middle is not a blade');
+  assert.equal(die.map[20 * 40 + 13], 0);
+  assert.equal(die.map[20 * 40 + 10], die.T.BLADE_A);
+  assert.equal(die.map[20 * 40 + 16], die.T.BLADE_B);
+  let shut = false;
+  for (let i = 0; i < 400 && die.mode === MODE.PLAY; i++) {
+    die.step(0);
+    if (die.map[20 * 40 + 13] === die.T.BLADE_X) shut = true;
+  }
+  assert.equal(shut, true);
+  assert.equal(die.mode, MODE.DYING);
+
+  const late = play(room({ '19,8': '##########', '16,10': 'BBBBBBB', '18,10': 'BBB2BBB' }));
+  late.px = 13 * 4;
+  late.py = 19 * 8 - 16; // his body is in row 18, the blade that waits 1 second
+  let firstShut = false;
+  for (let i = 0; i < 400 && late.mode === MODE.PLAY; i++) {
+    late.step(0);
+    if (late.map[16 * 40 + 13] === late.T.BLADE_X) {
+      firstShut = true;
+      assert.notEqual(late.map[18 * 40 + 13], late.T.BLADE_X, 'one second behind, so it is not shut yet');
+      break;
+    }
+  }
+  assert.equal(firstShut, true);
+  assert.equal(late.deaths, 0);
+});
+
+test('the wedges close a pair of tiles at a time and the hazard is BLADE_W tiles wide', () => {
+  assert.equal(BLADE_W, 7);
+  assert.ok(BLADE_PIC.every((p) => p.length === BLADE_W));
+  assert.equal(BLADE_PIC.length, 31, 'twenty rows open, then 11 to close and open (31 tenths a cycle)');
+  const lengths = BLADE_PIC.slice(20).map((p) => p.findIndex((n) => n === 0 || n === 'BLADE_X'));
+  assert.deepEqual(lengths, [1, 2, 2, 3, 3, 3, 3, 3, 2, 2, 1], 'the open middle gets wider and narrower by one tile now and then');
+  assert.deepEqual(BLADE_PIC[20], ['BLADE', 0, 0, 0, 0, 0, 'BLADE_R']);
+  assert.deepEqual(BLADE_PIC[25], ['BLADE_E', 'BLADE_E', 'BLADE_C', 'BLADE_X', 'BLADE_D', 'BLADE_E', 'BLADE_E']);
+  // Open there are five tiles between the end wedges: a body one tile wide has room to fall straight through.
+  assert.equal(BLADE_PIC[0].filter((n) => n === 0).length, 5);
+});
+
+test('falling through a blade hazard is a safe landing from any height', () => {
+  const fall = (rows, px, py) => {
+    const g = play(rows);
+    g.px = px;
+    g.py = py;
+    g.state = STATE.AIR;
+    g.jt = 0xff;
+    run(g, 150);
+    return g;
+  };
+  const withBlades = room({ '15,10': 'BBBBBBB' }); // the row he falls through; open for the first two seconds
+  const high = fall(withBlades, 13 * 4, 16);
+  assert.equal(high.deaths, 0, 'about 150 pixels, a long way more than 7 tiles');
+  assert.deepEqual([high.state, high.py], [STATE.GROUND, FLOOR_Y]);
+  assert.equal(fall(withBlades, 15 * 4, 16).deaths, 0, 'beside the right wedge, still in the gap');
+  assert.equal(fall(room(), 13 * 4, 16).deaths, 1, 'the same fall with no blades kills');
+  assert.equal(fall(withBlades, 17 * 4, 16).deaths, 1, 'a column the blades do not cover kills');
+  assert.equal(fall(room({ '5,10': 'BBBBBBB' }), 13 * 4, 100).deaths, 1, 'blades above where the fall began do not count');
+});
+
 test('the last life lost is game over', () => {
   const g = play(room({ '22,10': '^' }), { lives: 1 });
   run(g, 60, JOY.RIGHT);
@@ -326,15 +509,21 @@ test('walking into a down chute that fills a gap in the floor: locked in, carrie
   assert.deepEqual([g.px, g.py, g.state], [10 * 4, FLOOR_Y, STATE.GROUND], 'fell out of the bottom of the chute onto the floor');
 });
 
-test('an up chute carries you to its top and you hop out onto the platform beside it', () => {
+test('an up chute is a walk on the platform until he presses up', () => {
   const g = play(room({ '18,11': '#######', ...vertical(18, 22, 10, '/') }));
   g.px = 6 * 4;
   g.py = FLOOR_Y;
-  run(g, 2);
+  run(g, 40, JOY.RIGHT);
+  assert.equal(g.state, STATE.GROUND, 'walking through it does not carry him');
+  assert.equal(g.py, FLOOR_Y);
+  assert.ok(g.px > 12 * 4, 'he walked on along the floor');
+  g.px = 10 * 4;
+  g.py = FLOOR_Y;
+  g.state = STATE.GROUND;
   let rode = 0;
   let top = 999;
   for (let i = 0; i < 200 && !(rode && g.state === STATE.GROUND); i++) {
-    g.step(g.state === STATE.RIDE ? JOY.LEFT : rode ? 0 : JOY.RIGHT); // walk in; the joystick is ignored while riding: pulling left does not turn him round
+    g.step(g.state === STATE.RIDE ? JOY.LEFT : rode ? 0 : JOY.UP); // up while he is on the tile; the ride ignores the stick
     if (g.state === STATE.RIDE) {
       rode++;
       top = Math.min(top, g.py);
@@ -346,6 +535,47 @@ test('an up chute carries you to its top and you hop out onto the platform besid
   assert.equal(g.py, 18 * 8 - 16);
   assert.ok(g.px > 11 * 4 - 2, `hopped out to the right: ${g.px}`);
   assert.equal(g.state, STATE.GROUND);
+});
+
+test('a down chute keeps him until its end; only more than 7 tiles after that kills', () => {
+  const ride = (last) => {
+    const g = play(room({ '6,4': '######', ...vertical(6, last, 10, '\\') }));
+    g.px = 6 * 4;
+    g.py = 6 * 8 - 16;
+    for (let i = 0; i < 80 && g.state !== STATE.RIDE; i++) g.step(JOY.RIGHT);
+    assert.equal(g.state, STATE.RIDE);
+    for (let i = 0; i < 500 && g.mode === MODE.PLAY && g.state !== STATE.GROUND; i++) {
+      const riding = g.state === STATE.RIDE;
+      const px = g.px;
+      g.step(JOY.LEFT | JOY.FIRE); // steering and jumping do not take him off the chute
+      if (riding && g.state === STATE.RIDE) assert.equal(g.px, px);
+    }
+    return g;
+  };
+  const safe = ride(16); // a long chute that finishes within 7 tiles of the floor
+  assert.equal(safe.deaths, 0);
+  assert.deepEqual([safe.py, safe.state], [FLOOR_Y, STATE.GROUND]);
+  const fatal = ride(10); // the chute ends high: the drop after it is more than 7 tiles
+  assert.equal(fatal.mode, MODE.DYING);
+});
+
+test('a jump down to a lower platform counts from where he jumped, not from the top of the jump', () => {
+  const drop = (row) => {
+    const g = play(room({ '8,4': '####', [`${row},8`]: '#'.repeat(20) }));
+    g.px = 6 * 4;
+    g.py = 8 * 8 - 16;
+    g.step(JOY.FIRE | JOY.RIGHT);
+    for (let i = 0; i < 120 && g.mode === MODE.PLAY && g.state !== STATE.GROUND; i++) {
+      const over = g.px >= 12 * 4;
+      g.step(over ? 0 : JOY.RIGHT);
+    }
+    return g;
+  };
+  const live = drop(15); // 7 tiles below the platform he left: the rise above it does not count
+  assert.equal(live.deaths, 0);
+  assert.equal(live.py, 15 * 8 - 16);
+  const dead = drop(16); // 8 tiles below
+  assert.equal(dead.mode, MODE.DYING);
 });
 
 test('chutes do not carry you sideways, and in the air you pass straight through them', () => {
@@ -374,15 +604,15 @@ test('rising in a jump ignores everything above: he overlays a block and lands o
   g.step(JOY.FIRE);
   run(g, 60);
   assert.deepEqual([g.py, g.state], [20 * 8 - 16, STATE.GROUND], 'went up through it and landed on top');
-  const h = play(room({ '19,1': '#####', '20,1': '#####' })); // two thick: the apex is inside it
+  const h = play(room({ '18,1': '#####', '19,1': '#####', '20,1': '#####' })); // three thick: the apex is inside it
   h.step(JOY.FIRE);
   run(h, 80);
   assert.deepEqual([h.py, h.state], [FLOOR_Y, STATE.GROUND], 'fell back out of the bottom, not stuck in it');
-  const w = play(room({ '19,1': '########', '20,1': '########' })); // under a low ceiling he keeps moving sideways inside it
+  const w = play(room({ '18,1': '########', '19,1': '########', '20,1': '########' })); // under a low ceiling he keeps moving sideways inside it
   w.step(JOY.FIRE | JOY.RIGHT);
   const x0 = w.px;
   run(w, 14, JOY.RIGHT);
-  assert.equal(w.px, x0 + 14, 'not stuck in the block');
+  assert.equal(w.px, x0 + 9, 'not stuck in the block');
   const o = play(room({ '16,1': '=====' })); // a thin platform
   o.step(JOY.FIRE);
   run(o, 80);
@@ -554,6 +784,106 @@ test('a ladder is climbed with up and down', () => {
   assert.equal(g.py, y);
 });
 
+test('a laser peg keeps the left-facing towel until it turns, then the same picture flipped', () => {
+  const turn = (b) => {
+    const c1 = (b >> 6) & 1, c2 = (b >> 5) & 1, c3 = (b >> 4) & 1;
+    return (b & ~0x70) | (c3 << 6) | (c2 << 5) | (c1 << 4);
+  };
+  assert.ok(PEG_SHAPE.every((b) => (b & 0x8f) === 0), 'the towel is the right three columns of its own cell');
+  assert.deepEqual(PEG_SHAPE_R, PEG_SHAPE.map(turn), 'pointing right reverses those three columns in place');
+  const g = play(room({ '21,2': '.', '18,30': '@', '20,28': '####', '21,5': 'q', '22,4': '########' }));
+  const p = g.pegs[0];
+  assert.equal(p.dir, 1); // it will set off to the right, so the picture is already the mirror
+  const start = p.x;
+  while (p.wait !== 0) {
+    assert.equal(p.dir, 1);
+    g.step(0);
+  }
+  assert.equal(p.x, start, 'the opening rest does not turn it around');
+  let guard = 0;
+  while (p.x !== p.max && guard++ < 500) g.step(0);
+  assert.equal(p.x, p.max);
+  assert.equal(p.dir, 1, 'it arrives still pointing the way it was going');
+  guard = 0;
+  while (p.wait !== 0 && guard++ < 80) {
+    assert.equal(p.dir, 1);
+    assert.equal(p.x, p.max);
+    g.step(0);
+  }
+  assert.equal(p.wait, 0);
+  assert.equal(p.dir, 255, 'the rest ends by turning it to face left');
+  assert.equal(p.x, p.max, 'and it has not stepped yet');
+  guard = 0;
+  while (p.x === p.max && guard++ < 4) g.step(0);
+  assert.ok(p.x < p.max, 'the steps after the turn go left, back on the original picture');
+});
+
+test('a laser peg fires a fifth-of-a-second bolt toward him and a tile stops it', () => {
+  const g = play(room({
+    '21,2': '.',
+    '20,14': '@',
+    '21,5': 'q',
+    '21,10': '#',
+    '22,4': '###############',
+  }));
+  assert.equal(g.pegs[0].kind, 1);
+  assert.equal(g.pegs[0].dir, 1);
+  g.pegs[0].wait = 0;
+  for (let i = 0; i < 10; i++) {
+    g.step(0);
+    assert.equal(g.mode, MODE.PLAY, `alive on frame ${i}`);
+    assert.equal(g.map[21 * 40 + 6], 255, `the bolt is up on frame ${i}`);
+    assert.notEqual(g.map[21 * 40 + 10], 255, 'the brick stops the bolt');
+  }
+  g.step(0);
+  assert.equal(g.map[21 * 40 + 6], 0, 'the bolt lasts a fifth of a second');
+  g.step(0);
+  assert.equal(g.map[21 * 40 + 6], 0, 'it does not fire again while he stays in line');
+
+  const fast = play(room({ '21,2': '.', '20,14': '@', '21,5': 'q', '21,10': '#', '22,4': '###############' }));
+  fast.fps = 60;
+  fast.pegs[0].wait = 0;
+  for (let i = 0; i < 12; i++) fast.step(0);
+  assert.equal(fast.map[21 * 40 + 6], 255);
+  fast.step(0);
+  assert.equal(fast.map[21 * 40 + 6], 0);
+});
+
+test('a laser bolt kills him, and does not fire at someone behind it', () => {
+  const hit = play(room({
+    '21,2': '.',
+    '20,8': '@',
+    '21,5': 'q',
+    '22,4': '##########',
+  }));
+  hit.pegs[0].wait = 0;
+  hit.step(0);
+  assert.equal(hit.mode, MODE.DYING);
+  assert.equal(hit.map[21 * 40 + 8], 255, 'the bolt reaches his column');
+
+  const behind = play(room({
+    '21,2': '.',
+    '20,4': '@',
+    '21,8': 'q',
+    '22,6': '###########',
+  }));
+  behind.pegs[0].wait = 0;
+  behind.step(0);
+  assert.equal(behind.mode, MODE.PLAY);
+  assert.equal([...behind.map].filter((b) => b === 255).length, 0);
+
+  const towel = play(room({
+    '21,2': '.',
+    '20,8': '@',
+    '21,5': 'p',
+    '22,4': '##########',
+  }));
+  towel.pegs[0].wait = 0;
+  towel.step(0);
+  assert.equal(towel.mode, MODE.PLAY);
+  assert.equal([...towel.map].filter((b) => b === 255).length, 0);
+});
+
 test('a peg pushes you along ahead of it', () => {
   const g = play(room({ '22,3': 'p', '23,3': '######' }));
   assert.equal(g.pegs.length, 1);
@@ -593,6 +923,65 @@ test('a peg carries him to the end of a platform with belts, steps, ice and a la
   assert.equal(g.mode, MODE.PLAY, 'and lived');
 });
 
+// A peg walks the platform as it is now. Peg row 18, the platform on row 19 (columns 4-19: x 16 to 76).
+test('a peg turns at a gap that opens in its platform, and walks on once the gap closes', () => {
+  const g = play(room({ '18,5': 'p', '19,4': '################' }));
+  const p = g.pegs[0];
+  assert.deepEqual([p.x, p.dir, p.min, p.max], [16, 1, 16, 76]);
+  const floor = (c) => 19 * 40 + c;
+  const kept = [floor(12), floor(13)].map((i) => g.map[i]);
+  g.map[floor(12)] = g.map[floor(13)] = 0; // a bomb block or a sliding platform has gone from under columns 12 and 13
+  const to = (done, what) => {
+    for (let i = 0; i < 900 && !done(); i++) g.step(0);
+    assert.ok(done(), what);
+  };
+  to(() => p.wait & 0x80, 'it rests at the new end');
+  assert.equal(p.x, 11 * 4, 'the last column before the gap');
+  assert.equal(p.dir, 1, 'still pointing at the gap while it rests');
+  to(() => p.wait === 0, 'and the rest ends');
+  assert.equal(p.dir, 255, 'by turning round');
+  to(() => p.wait & 0x80, 'then it goes back to the other end');
+  assert.equal(p.x, 16);
+  g.map[floor(12)] = kept[0]; // the gap closes while it rests
+  g.map[floor(13)] = kept[1];
+  to(() => p.wait === 0, 'rest over');
+  assert.equal(p.dir, 1);
+  to(() => p.wait & 0x80, 'now the whole platform again');
+  assert.equal(p.x, 76);
+});
+
+test('a peg rests at the end of a platform that has grown during the rest, and goes straight on', () => {
+  const g = play(room({ '18,5': 'p', '19,4': '########', '19,14': '####' })); // columns 4-11, a gap, columns 14-17
+  const p = g.pegs[0];
+  assert.equal(p.max, 44);
+  while (!(p.wait & 0x80)) g.step(0);
+  assert.equal(p.x, 44);
+  const brick = g.map[19 * 40 + 11];
+  g.map[19 * 40 + 12] = g.map[19 * 40 + 13] = brick; // a sliding platform has come in and joined the two
+  while (p.wait !== 0) g.step(0);
+  assert.equal(p.dir, 1, 'it did not turn: the platform goes on');
+  while (!(p.wait & 0x80)) g.step(0);
+  assert.equal(p.x, 68, 'and it walked to the new far end (column 17)');
+});
+
+test('a peg on a platform shrunk to one tile turns on the spot and never steps off it', () => {
+  const g = play(room({ '18,5': 'p', '19,4': '########' }));
+  const p = g.pegs[0];
+  for (let c = 5; c < 12; c++) g.map[19 * 40 + c] = 0;
+  for (let i = 0; i < 1000; i++) {
+    g.step(0);
+    assert.equal(p.x, 16, `still on its one tile on frame ${i}`);
+  }
+});
+
+test('a wall, a ladder and a spike in the platform are handled as before: a wall ends the run, the rest is floor', () => {
+  const g = play(room({ '18,5': 'p', '19,4': '###H^###########', '18,15': 'W' }));
+  const p = g.pegs[0];
+  assert.deepEqual([p.min, p.max], [16, 56], 'the wall in its row ends the run');
+  while (!(p.wait & 0x80)) g.step(0);
+  assert.equal(p.x, 56);
+});
+
 test('pushed over a spike he still dies of it (the push does not make him immune)', () => {
   const g = play(room({ '18,5': 'p', '19,4': '########', '18,8': '^' }));
   g.px = 28;
@@ -603,9 +992,10 @@ test('pushed over a spike he still dies of it (the push does not make him immune
 });
 
 // ---- trampolines -------------------------------------------------------------------------------------------------
-// A trampoline is a solid platform. Landing on it after a JUMP (fire pressed on the ground, or a bounce itself) throws him
-// straight up, just high enough to land on the next surface above him in his column (up to 14 tiles), see tryBounce in
-// web/engine.js and try_bounce in main.s. Walking or falling onto it (the `jumped` flag is 0) is an ordinary landing.
+// A trampoline is a solid platform. Landing on it from a jump or a fall throws him straight up, just high enough to land
+// on the next surface above him in his column (up to 14 tiles), see tryBounce in web/engine.js and try_bounce in main.s.
+// Nothing above him bounces at jump height, and every landing on the mat bounces again until he lands somewhere else.
+// Walking across it does not.
 
 /** Jump on the spot (at pixel column px) and report the highest point (smallest py) and where he ends up. */
 function jumpOn(g, frames = 150) {
@@ -670,33 +1060,66 @@ test('falling off the bottom of the screen is death: below the playfield nothing
   assert.ok(g.py >= 192);
 });
 
-test('the same fall without a jump is an ordinary landing: no bounce, and the usual fall death', () => {
+test('the same fall without a jump still bounces', () => {
   const g = play(room({ '23,10': 'TTTT', '12,8': '#######' }));
   g.px = 11 * 4;
   g.py = 100;
   g.state = STATE.AIR;
   g.jt = 0xff;
-  run(g, 100);
-  assert.equal(g.mode, MODE.DYING);
-  assert.equal(g.tr.t, 0, 'no animation');
+  run(g, 200);
+  assert.equal(g.deaths, 0);
+  assert.deepEqual([g.py, g.state], [12 * 8 - 16, STATE.GROUND]);
 });
 
-test('walking off a ledge onto a trampoline, one or several tiles lower, does not bounce him', () => {
+test('a long fall onto a trampoline with nothing above bounces instead of killing', () => {
+  const g = play(room({ '23,10': 'TTTT' }));
+  g.px = 11 * 4;
+  g.py = 100; // 68 pixels: fatal on any other floor
+  g.state = STATE.AIR;
+  g.jt = 0xff;
+  for (let i = 0; i < 80 && g.bn === 0; i++) g.step(0);
+  assert.ok(g.bn > 0, 'the landing bounces');
+  assert.equal(g.deaths, 0);
+  assert.equal(g.state, STATE.AIR);
+  run(g, 120);
+  assert.equal(g.deaths, 0);
+  assert.equal(g.state, STATE.AIR, 'and he is still bouncing');
+});
+
+test('a pad sitting on the third tile does not hide the platform above it', () => {
+  const g = play(room({ '23,10': 'TTTTTT', '22,12': '#', '19,8': '##########' }));
+  g.px = 12 * 4; // falls onto the brick that sits on the mat; the real landing is four tiles above the mat
+  g.py = 22 * 8 - 16 - 24;
+  g.state = STATE.AIR;
+  g.jt = 0xff;
+  run(g, 160);
+  assert.equal(g.deaths, 0);
+  assert.deepEqual([g.py, g.state], [19 * 8 - 16, STATE.GROUND]);
+});
+
+test('a ceiling that stops short of the third tile still throws him onto it', () => {
+  const g = play(room({ '23,10': 'TTTTTT', '15,10': '##' })); // the ledge covers only the left two tiles
+  g.px = 12 * 4;
+  g.py = FLOOR_Y - 20;
+  g.state = STATE.AIR;
+  g.jt = 0xff;
+  for (let i = 0; i < 40 && g.bn === 0; i++) g.step(0);
+  assert.ok(g.bn > 0, 'the third tile bounced');
+  for (let i = 0; i < 140; i++) g.step(g.px > 11 * 4 ? JOY.LEFT : 0);
+  assert.equal(g.deaths, 0);
+  assert.equal(g.py, 15 * 8 - 16, 'steered onto the ceiling the left tiles bounce to');
+});
+
+test('walking off a ledge onto a trampoline bounces him, one or several tiles lower', () => {
   for (const row of [22, 21, 20, 17, 16]) {
-    const g = play(room({ '23,10': 'TTTT', '12,9': '========', [`${row},4`]: '######' })); // something to bounce to hangs above
+    const g = play(room({ '23,10': 'TTTT', '12,9': '========', [`${row},4`]: '######' }));
     g.px = 32;
     g.py = row * 8 - 16;
-    let top = g.py;
     for (let i = 0; i < 30 && g.state !== STATE.AIR; i++) g.step(JOY.RIGHT);
     assert.deepEqual([g.state, g.jumped, g.jt], [STATE.AIR, 0, 0xff], `row ${row}: walked off`);
     for (let i = 0; i < 4; i++) g.step(JOY.RIGHT);
-    for (let i = 0; i < 60; i++) {
-      g.step(0);
-      top = Math.min(top, g.py);
-      assert.deepEqual([g.tr.t, g.jumped], [0, 0], `row ${row}: no animation`);
-    }
-    assert.deepEqual([g.py, g.state, g.jt, g.bn, g.deaths], [FLOOR_Y, STATE.GROUND, 0xff, 0, 0], `row ${row}: stays on it`);
-    assert.ok(top >= row * 8 - 16, `row ${row}: never thrown up`);
+    run(g, 220);
+    assert.deepEqual([g.py, g.state, g.deaths], [12 * 8 - 16, STATE.GROUND, 0], `row ${row}: bounced up to the platform`);
   }
 });
 
@@ -728,22 +1151,143 @@ test('a jump sets the flag and any landing clears it; a bounce keeps it until th
   assert.deepEqual([g.py, g.state, g.jumped], [12 * 8 - 16, STATE.GROUND, 0]);
 });
 
-test('nothing above him means no bounce', () => {
-  const g = play(room({ '23,10': 'TTTT' }));
-  g.px = 11 * 4;
-  const r = jumpOn(g);
-  assert.equal(FLOOR_Y - r.top, 26, 'an ordinary jump');
-  assert.deepEqual([r.py, r.state, g.jt, g.bn], [FLOOR_Y, STATE.GROUND, 0xff, 0]);
+test('a sideways jump onto a trampoline keeps going that way', () => {
+  const g = play(room({ '23,12': 'TTTT' }));
+  g.px = 28; // the jump travels 26 pixels and comes down on the mat
+  g.py = FLOOR_Y;
+  g.step(JOY.RIGHT | JOY.FIRE);
+  let bounced = false;
+  for (let i = 0; i < 90 && !bounced; i++) {
+    g.step(JOY.LEFT);
+    if (g.bn > 0) bounced = true;
+  }
+  assert.ok(bounced, 'the jump lands on the trampoline');
+  const at = g.px;
+  for (let i = 0; i < 10; i++) g.step(JOY.LEFT);
+  assert.ok(g.px > at, 'holding left does not reverse the bounce');
+  assert.equal(g.dyi, 1);
 });
 
-test('a surface 14 tiles up is reached, 15 is not', () => {
+test('walking onto a trampoline and jumping keeps bouncing until he steers off', () => {
+  const g = play(room({ '23,10': 'TTTT' }));
+  g.px = 20; // brick, left of the mat
+  for (let i = 0; i < 28; i++) {
+    g.step(JOY.RIGHT);
+    assert.deepEqual([g.py, g.state, g.bn, g.tr.t], [FLOOR_Y, STATE.GROUND, 0, 0], 'walking onto it does not bounce');
+  }
+  assert.ok(g.px >= 40, 'he is on the mat');
+  g.step(JOY.FIRE); // straight up, and back down onto it
+  let launches = 0;
+  let last = 0;
+  let top = g.py;
+  for (let i = 0; i < 200; i++) {
+    g.step(0);
+    top = Math.min(top, g.py);
+    if (g.bn > last) launches++;
+    last = g.bn;
+    assert.equal(g.state, STATE.AIR);
+  }
+  assert.ok(launches >= 3, 'the landing bounces, and the next ones do too, with no further press');
+  assert.equal(FLOOR_Y - top, 34, 'the jump rises 34; he keeps bouncing after he lands');
+  for (let i = 0; i < 80; i++) g.step(JOY.RIGHT);
+  assert.equal(g.state, STATE.GROUND);
+  assert.ok(g.px >= 56, 'steered off the mat');
+  for (let i = 0; i < 30; i++) {
+    g.step(0);
+    assert.deepEqual([g.py, g.state, g.bn], [FLOOR_Y, STATE.GROUND, 0], 'once he has left it, he stays down');
+  }
+});
+
+test('jumping away from a trampoline keeps the height it left with', () => {
+  // The ceiling covers only the left of the mat. He bounces there, then steers into the open part.
+  const g = play(room({ '23,10': 'TTTTTTTTTTT', '16,10': '##' }));
+  g.px = 13 * 4;
+  g.py = FLOOR_Y - 20;
+  g.state = STATE.AIR;
+  g.jt = 0xff;
+  let first = 0;
+  for (let i = 0; i < 40 && first === 0; i++) {
+    g.step(0);
+    if (g.bn > first) first = g.bn;
+  }
+  assert.equal(first, BOUNCE_N[7], 'the ceiling a few tiles over sets the bounce');
+  while (g.px < 18 * 4) g.step(JOY.RIGHT);
+  let sawZero = false;
+  let second = 0;
+  for (let i = 0; i < 220 && second === 0; i++) {
+    g.step(0);
+    if (g.bn === 0) sawZero = true;
+    else if (sawZero) second = g.bn;
+  }
+  assert.equal(second, first, 'empty air to the side does not shorten it');
+  assert.equal(g.deaths, 0);
+  assert.equal(g.state, STATE.AIR);
+});
+
+test('jumping toward a higher platform does not stretch the bounce', () => {
+  const g = play(room({ '23,10': 'TTTTTTTTTTT', '20,10': '###', '14,16': '####' }));
+  g.px = 11 * 4; // under the low ceiling
+  g.py = FLOOR_Y - 20;
+  g.state = STATE.AIR;
+  g.jt = 0xff;
+  let first = 0;
+  for (let i = 0; i < 40 && first === 0; i++) {
+    g.step(0);
+    if (g.bn > first) first = g.bn;
+  }
+  assert.equal(first, BOUNCE_N[3]);
+  while (g.px < 17 * 4) g.step(JOY.RIGHT); // under the high ceiling
+  let sawZero = false;
+  let second = 0;
+  for (let i = 0; i < 220 && second === 0; i++) {
+    g.step(0);
+    if (g.bn === 0) sawZero = true;
+    else if (sawZero) second = g.bn;
+  }
+  assert.equal(second, first, 'the higher platform does not raise the bounce he already started');
+  assert.equal(g.state, STATE.AIR);
+});
+
+test('nothing above him keeps bouncing, lower than the jump that started it', () => {
+  const g = play(room({ '23,10': 'TTTT' }));
+  g.px = 11 * 4;
+  g.step(JOY.FIRE);
+  let launches = 0;
+  let last = 0;
+  let top = g.py;
+  let bounceTop = FLOOR_Y;
+  for (let i = 0; i < 200; i++) {
+    g.step(0);
+    top = Math.min(top, g.py);
+    if (g.bn > last) launches++;
+    if (launches >= 1 && launches < 3) bounceTop = Math.min(bounceTop, g.py);
+    last = g.bn;
+  }
+  assert.ok(launches >= 3);
+  assert.equal(FLOOR_Y - top, 34, 'the jump that starts it rises 34');
+  assert.equal(FLOOR_Y - bounceTop, 26, 'the bounce itself stays 26, and he keeps bouncing');
+  assert.equal(g.state, STATE.AIR);
+});
+
+test('a surface 14 tiles up is reached, 15 is not and he keeps bouncing', () => {
   const far = play(room({ '23,10': 'TTTT', '9,8': '#######' })); // 14 tiles up: rows 22 .. 9
   far.px = 11 * 4;
   assert.equal(jumpOn(far).py, 9 * 8 - 16);
   const none = play(room({ '23,10': 'TTTT', '8,8': '#######' }));
   none.px = 11 * 4;
-  const r = jumpOn(none);
-  assert.deepEqual([r.py, FLOOR_Y - r.top], [FLOOR_Y, 26], 'out of range: no bounce');
+  none.step(JOY.FIRE);
+  let launches = 0;
+  let last = 0;
+  let top = none.py;
+  for (let i = 0; i < 200; i++) {
+    none.step(0);
+    top = Math.min(top, none.py);
+    if (none.bn > last) launches++;
+    last = none.bn;
+  }
+  assert.ok(launches >= 3);
+  assert.equal(FLOOR_Y - top, 34, 'out of range: the jump is the highest he gets, and he keeps bouncing under the ledge');
+  assert.equal(none.state, STATE.AIR);
 });
 
 test('every height from 2 to 14 tiles lands on the surface (one-way, too) and clears it by a tile', () => {
@@ -920,7 +1464,7 @@ test('three teleporters go round in reading order, the last back to the first', 
 test('teleporters are ordered by the first tile in reading order, a U shape is one teleporter', () => {
   // a U (arms in columns 4 and 8 from row 10, bottom row 12): first tile (4,10); a bar whose first tile is (20,10) (same row,
   // further right); a bar at (5,16)
-  const rows = room({ '10,4': 'Z', '11,4': 'Z', '12,4': 'ZZZZZ', '11,8': 'Z', '10,8': 'Z', '10,20': 'ZZZ', '16,5': 'ZZZ' });
+  const rows = room({ '10,4': 'Z', '11,4': 'Z', '12,4': 'ZZZZZ', '11,8': 'Z', '10,8': 'Z', '10,20': 'ZZZ', '17,5': 'ZZZ' });
   const g = play(rows);
   const compiled = compileLevel(rows, tables);
   assert.deepEqual(compiled.errors, [], 'a U of one kind is fine');
@@ -929,7 +1473,7 @@ test('teleporters are ordered by the first tile in reading order, a U shape is o
   assert.deepEqual([g.px, g.py], arrival(20, 10), 'from the U to the next first tile in reading order');
   hop(g);
   run(g, FPS + 32);
-  assert.deepEqual([g.px, g.py], arrival(5, 16));
+  assert.deepEqual([g.px, g.py], arrival(5, 17));
   hop(g);
   run(g, FPS + 32);
   assert.deepEqual([g.px, g.py], arrival(4, 10), 'and the last goes back to the first');
@@ -1055,4 +1599,84 @@ test('the dissolve masks of the editor take pixels out and put them back', () =>
   assert.equal(out.rows.length, 16);
   assert.ok(out.rows.every((b, y) => b === masks[32 + (y & 3)]));
   assert.equal(dissolveFrame(frame, masks, 0), frame, 'step 0 draws the frame as it is');
+});
+
+test('a sliding platform steps one tile and keeps its caps and dots', () => {
+  const at = (g, c, r) => g.map[r * 40 + c];
+  const step = (edit) => {
+    const g = play(room(edit));
+    g.slides[0].on = 1;
+    g.updateSlides();
+    return g;
+  };
+  const right = step({ '10,10': 'rrr' });
+  assert.equal(right.slides[0].c, 11);
+  assert.equal(at(right, 10, 10), 0);
+  assert.equal(at(right, 11, 10), T.BRICK_L);
+  assert.equal(at(right, 12, 10), T.BRICK_DOT);
+  assert.equal(at(right, 13, 10), T.BRICK_R);
+  const left = step({ '10,10': 'lll' });
+  assert.equal(left.slides[0].c, 9);
+  assert.equal(at(left, 9, 10), T.BRICK_L);
+  assert.equal(at(left, 10, 10), T.BRICK_DOT);
+  assert.equal(at(left, 12, 10), 0);
+  const up = step({ '10,10': 'uuu' });
+  assert.equal(up.slides[0].r, 9);
+  assert.equal(at(up, 10, 9), T.BRICK_L);
+  assert.equal(at(up, 12, 9), T.BRICK_R);
+  assert.equal(at(up, 11, 9), T.BRICK_DOT);
+  assert.equal(at(up, 10, 10), 0);
+  const down = step({ '10,10': 'ddd' });
+  assert.equal(down.slides[0].r, 11);
+  assert.equal(at(down, 10, 11), T.BRICK_L);
+  assert.equal(at(down, 12, 11), T.BRICK_R);
+  assert.equal(at(down, 10, 10), 0);
+  const column = step({ '8,15': 'u', '9,15': 'u', '10,15': 'u' });
+  assert.equal(column.slides[0].r, 7);
+  assert.equal(at(column, 15, 7), T.BRICK_LR);
+  assert.equal(at(column, 15, 10), 0);
+  const blocked = step({ '10,10': 'rr', '10,12': 'W' });
+  assert.equal(blocked.slides[0].c, 10, 'a tile in the way stops it');
+  const eaten = play(room({ '10,10': 'rrr' }));
+  eaten.map[10 * 40 + 11] = T.BRICK; // the middle dot, already picked up
+  eaten.slides[0].on = 1;
+  eaten.updateSlides();
+  assert.equal(at(eaten, 12, 10), T.BRICK, 'an eaten dot is not put back');
+  assert.equal(at(eaten, 11, 10), T.BRICK_L);
+  assert.equal(at(eaten, 13, 10), T.BRICK_R);
+});
+
+test('walking on a sliding platform, or jumping off it, leaves it where it is', () => {
+  const g = play(room({ '23,4': 'rrrr' }));
+  g.px = 16;
+  g.py = FLOOR_Y;
+  run(g, 8, JOY.RIGHT);
+  assert.equal(g.slides[0].on, 0);
+  assert.equal(g.slides[0].c, 4);
+  const off = play(room({ '23,4': 'rrrr' }));
+  off.px = 20;
+  off.py = FLOOR_Y;
+  off.step(JOY.RIGHT | JOY.FIRE);
+  while (off.state === STATE.AIR && off.mode === MODE.PLAY) off.step(JOY.RIGHT);
+  assert.equal(off.slides[0].on, 0);
+  assert.equal(off.slides[0].c, 4);
+});
+
+test('a jump that would land on a sliding platform makes it leave, and the fall follows the usual rule', () => {
+  const jump = (edit) => {
+    const g = play(room({ '12,1': 'WWWWWWW', '12,11': 'rrr', ...edit }));
+    g.px = 24;
+    g.py = 12 * 8 - 16;
+    g.step(JOY.RIGHT | JOY.FIRE);
+    for (let i = 0; i < 160 && g.mode === MODE.PLAY && g.state !== STATE.GROUND; i++) g.step(0);
+    return g;
+  };
+  const dead = jump({ '20,1': 'W'.repeat(30) }); // 8 tiles down: more than 7
+  assert.equal(dead.mode, MODE.DYING);
+  assert.ok(dead.slides[0].c > 11, 'the platform slid out from under the landing');
+  const live = jump({ '14,1': 'W'.repeat(30) }); // 2 tiles down
+  assert.equal(live.mode, MODE.PLAY);
+  assert.equal(live.deaths, 0);
+  assert.equal(live.py, 14 * 8 - 16);
+  assert.ok(live.slides[0].c > 11);
 });

@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { makeTables, compileLevel, blankRows, COLS, ROWS } from '../../web/model.js';
+import { makeTables, compileLevel, blankRows, COLS, ROWS } from '../../web/model.mjs';
 import { Game, MODE } from '../../web/engine.js';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -40,3 +40,13 @@ export const run = (g, frames, joy = 0) => {
 
 /** Edit entries for a vertical run of `ch` in column `c`, rows r0..r1. */
 export const vertical = (r0, r1, c, ch) => Object.fromEntries(Array.from({ length: r1 - r0 + 1 }, (_, i) => [`${r0 + i},${c}`, ch]));
+
+/** Rows plus a link layer: `edit` is {'row,col': 'chars'} on an empty layer, the same shape `room` takes. */
+export function withLinks(rows, edit = {}) {
+  const layer = Array.from({ length: ROWS }, () => '.'.repeat(COLS).split(''));
+  for (const [key, line] of Object.entries(edit)) {
+    const [r, c0] = key.split(',').map(Number);
+    [...line].forEach((ch, i) => (layer[r][c0 + i] = ch));
+  }
+  return [...rows, 'links:', ...layer.map((r) => r.join(''))];
+}
