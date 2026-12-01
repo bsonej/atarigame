@@ -53,7 +53,7 @@ tasks:
         -Ln {{.BUILD_DIR}}/{{.NAME}}.lbl {{.BUILD_DIR}}/main.o
       - >-
         python3 tools/mkxex.py -o {{.BUILD_DIR}}/{{.NAME}}.xex --labels {{.BUILD_DIR}}/{{.NAME}}.lbl
-        0x0700={{.BUILD_DIR}}/levels.bin 0x2000={{.BUILD_DIR}}/code.bin 0x6000={{.BUILD_DIR}}/charset.bin 0x9C00={{.BUILD_DIR}}/song.bin 0xB600={{.BUILD_DIR}}/splash.bin
+        0x0700={{.BUILD_DIR}}/levels.bin 0x2000={{.BUILD_DIR}}/code.bin 0x6000={{.BUILD_DIR}}/charset.bin 0x9C00={{.BUILD_DIR}}/song.bin 0xA800={{.BUILD_DIR}}/levels_hi.bin 0xB600={{.BUILD_DIR}}/splash.bin
 
   build-test:
     desc: Build build/atarigame-test.xex, which reads its joystick from RAM (for tools/headless.py)
@@ -65,7 +65,31 @@ tasks:
         ld65 -C cfg/atari-xex-test.cfg -Ln {{.BUILD_DIR}}/test/{{.NAME}}.lbl {{.BUILD_DIR}}/test/main.o
       - >-
         python3 tools/mkxex.py -o {{.BUILD_DIR}}/{{.NAME}}-test.xex --labels {{.BUILD_DIR}}/test/{{.NAME}}.lbl
-        0x0700={{.BUILD_DIR}}/test/levels.bin 0x2000={{.BUILD_DIR}}/test/code.bin 0x6000={{.BUILD_DIR}}/test/charset.bin 0x9C00={{.BUILD_DIR}}/test/song.bin 0xB600={{.BUILD_DIR}}/test/splash.bin
+        0x0700={{.BUILD_DIR}}/test/levels.bin 0x2000={{.BUILD_DIR}}/test/code.bin 0x6000={{.BUILD_DIR}}/test/charset.bin 0x9C00={{.BUILD_DIR}}/test/song.bin 0xA800={{.BUILD_DIR}}/test/levels_hi.bin 0xB600={{.BUILD_DIR}}/test/splash.bin
+
+  build-cart:
+    desc: Assemble build/atarigame.car, a 128 KB cartridge image (Atarimax type; also build/atarigame.rom, the bare ROM)
+    deps: [assets]
+    cmds:
+      - mkdir -p {{.BUILD_DIR}}/cart
+      - ca65 -D CART -I src -l {{.BUILD_DIR}}/cart/game.lst -o {{.BUILD_DIR}}/cart/main.o src/main.s
+      - cd {{.BUILD_DIR}}/cart && ld65 -C ../../cfg/atari-cart.cfg -m game.map -Ln game.lbl main.o
+      - python3 tools/mkcart.py --dir {{.BUILD_DIR}}/cart -o {{.BUILD_DIR}}/{{.NAME}}.car --rom {{.BUILD_DIR}}/{{.NAME}}.rom
+
+  build-cart-test:
+    desc: Build build/atarigame-cart-test.car, the cartridge with its joystick in RAM (for tools/headless.py)
+    deps: [assets]
+    cmds:
+      - mkdir -p {{.BUILD_DIR}}/cart-test
+      - ca65 -D TEST -D CART -I src -o {{.BUILD_DIR}}/cart-test/main.o src/main.s
+      - cd {{.BUILD_DIR}}/cart-test && ld65 -C ../../cfg/atari-cart.cfg -Ln game.lbl main.o
+      - python3 tools/mkcart.py --dir {{.BUILD_DIR}}/cart-test -o {{.BUILD_DIR}}/{{.NAME}}-cart-test.car
+
+  run-cart:
+    desc: Run the cartridge in the atari800 emulator (XL/XE)
+    deps: [build-cart]
+    cmds:
+      - atari800 -xl -nobasic -cart {{.BUILD_DIR}}/{{.NAME}}.car
 
   run:
     desc: Run in the atari800 emulator (XL/XE, 64 KB)
@@ -85,7 +109,7 @@ tasks:
         ld65 -C cfg/atari-xex.cfg -Ln {{.BUILD_DIR}}/map/{{.NAME}}.lbl {{.BUILD_DIR}}/map/main.o
       - >-
         python3 tools/mkxex.py -o {{.BUILD_DIR}}/{{.NAME}}-map.xex --labels {{.BUILD_DIR}}/map/{{.NAME}}.lbl
-        0x0700={{.BUILD_DIR}}/levels.bin 0x2000={{.BUILD_DIR}}/code.bin 0x6000={{.BUILD_DIR}}/charset.bin 0x9C00={{.BUILD_DIR}}/song.bin 0xB600={{.BUILD_DIR}}/splash.bin
+        0x0700={{.BUILD_DIR}}/levels.bin 0x2000={{.BUILD_DIR}}/code.bin 0x6000={{.BUILD_DIR}}/charset.bin 0x9C00={{.BUILD_DIR}}/song.bin 0xA800={{.BUILD_DIR}}/levels_hi.bin 0xB600={{.BUILD_DIR}}/splash.bin
 
   run-map:
     desc: "Run with games starting on map N, e.g. `task run-map -- 4` (its own .xex, build/atarigame-map.xex)"

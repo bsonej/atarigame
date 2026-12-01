@@ -21,8 +21,10 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-XEX = ROOT / "build" / "atarigame-test.xex"
-LABELS = ROOT / "build" / "test" / "atarigame.lbl"
+# The test build to run: the .xex by default. ATARI_IMAGE=build/atarigame-cart-test.car and ATARI_LABELS=build/cart-test/game.lbl
+# (see `task build-cart-test`) runs the cartridge instead, so the same tests can be run against it.
+XEX = Path(os.environ.get("ATARI_IMAGE", ROOT / "build" / "atarigame-test.xex"))
+LABELS = Path(os.environ.get("ATARI_LABELS", ROOT / "build" / "test" / "atarigame.lbl"))
 
 # Joystick bits (set = pressed)
 UP, DOWN, LEFT, RIGHT, FIRE = 0x01, 0x02, 0x04, 0x08, 0x10
@@ -56,7 +58,7 @@ class Game:
     def __init__(self, xex: Path = XEX, labels: Path = LABELS, turbo: bool = True) -> None:
         self.labels = read_labels(labels)
         env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
-        cmd = ["atari800", "-xl", "-nobasic", "-nosound", "-run", str(xex), "-monitor"]
+        cmd = ["atari800", "-xl", "-nobasic", "-nosound", "-cart" if str(xex).endswith((".car", ".rom")) else "-run", str(xex), "-monitor"]
         if turbo:
             cmd.insert(1, "-turbo")
         self.proc = subprocess.Popen(

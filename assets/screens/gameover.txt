@@ -1,4 +1,5 @@
-#! Game over screen. 40x24. The game writes the score digits (row 10, column 22), the hi-score digits
+#! Game over screen (a sketch: the game draws the card in src/main.s, draw_gameover, with these labels and platform tiles scattered
+#! round the edge). 40x24. The game writes the score digits (row 10, column 22), the hi-score digits
 #! (row 12, column 22), NEW HIGH SCORE (row 15) and PRESS FIRE (row 18).
 
 ########################################

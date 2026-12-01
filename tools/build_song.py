@@ -9,6 +9,15 @@ moves them:
   module  $4000 -> $A400     (page aligned, so only the high bytes of its pointers move)
   its variables $0280 -> $B350  (the player clears them itself; they are not in the file)
 
+The cartridge build (src/main.s with CART) keeps the module in a ROM bank at the same address, $A400, but the player
+and its variables must be in RAM, and the cartridge hides everything from $A000 up: so there the player goes to $7800
+(the 2 KB after the player/missile area) and the variables to $9C00. That is a second copy of the player,
+stomper_player_cart.bin; the module is the same file.
+
+The title is up for TITLE_SECS at most (the game then starts the attract run, and the song starts again from line 0 the next
+time the title comes back), so only the song lines that can be heard in that time are kept: see trim_module. The rest of the
+song and its tracks are not stored (the module shrinks from 3907 bytes to about 900).
+
 Only instructions the player actually reaches are patched. The pitch and volume
 tables that fill the rest of the player are left byte for byte.
 """
@@ -21,12 +30,21 @@ OUT = ROOT / "src/gen"
 
 # Where the two blocks land, and how far each kind of address moves.
 PLAYER_AT, MODULE_AT, VARS_AT = 0x9C00, 0xA400, 0xB350
+CART_PLAYER_AT, CART_VARS_AT = 0x7800, 0x9C00
 PLAYER_LO, PLAYER_HI = 0x0390, 0x0B60          # inclusive
 MODULE_LO, MODULE_HI = 0x4000, 0x4F42
 VARS_LO, VARS_HI = 0x0280, 0x0327
-D_PLAYER = PLAYER_AT - PLAYER_LO
 D_MODULE = MODULE_AT - MODULE_LO
+D_PLAYER = PLAYER_AT - PLAYER_LO
 D_VARS = VARS_AT - VARS_LO
+
+
+def place(player_at: int, vars_at: int) -> None:
+    """Choose where relocate_player puts the player and its variables."""
+    global PLAYER_AT, VARS_AT, D_PLAYER, D_VARS
+    PLAYER_AT, VARS_AT = player_at, vars_at
+    D_PLAYER = PLAYER_AT - PLAYER_LO
+    D_VARS = VARS_AT - VARS_LO
 
 # Instruction length by opcode. $A2 (LDX immediate) is 2 bytes; treating it as 1
 # shifts every later instruction and the addresses get patched in the wrong place.
@@ -160,20 +178,99 @@ def relocate_module(module: bytearray) -> None:
     move(0x4F41 - MODULE_LO)
 
 
-def main() -> None:
-    parts = blocks(SAP.read_bytes())
-    player = bytearray(parts[PLAYER_LO])
-    module = bytearray(parts[MODULE_LO])
+TITLE_SECS = 10                 # TITLE_IDLE_SECS in src/main.s: how long the title (and so the song) lasts
+SLOWEST_FPS = 60                # NTSC runs the most frames in those seconds
+MODULE_TRACKS_AT = 0x32         # the module's track pointer tables, low bytes then high bytes (after the 17 instrument pointers)
+HEADER_SONG = 0x0E
+
+
+def song_frames(module: bytes) -> int:
+    """Frames one song line lasts: tracks are `module[4]` rows long and a row is `module[5]` frames (the song speed). This song
+    never changes its speed (checked once by playing the full and the trimmed module side by side in the emulator for 700
+    frames: the player's output was identical; see tests/test_song.py for what is checked on every run)."""
+    return module[4] * module[5] // module[6]
+
+
+def trim_module(module: bytes, seconds: int = TITLE_SECS, fps: int = SLOWEST_FPS) -> bytes:
+    """The part of a relocated module (at MODULE_AT) that plays in the first ``seconds``: its first song lines, then a jump
+    back to the start (never reached in time), the tracks those lines use, and every instrument (they are small).
+
+    Layout of the result: header, instrument pointers, track pointers (only as many as the highest track used), the
+    instruments, the tracks, the song. Nothing in an instrument or a track holds an address, so they move freely; only the
+    header, the pointer tables and the song's jump are rewritten."""
+    base = MODULE_AT
+    word = lambda off: module[off] | (module[off + 1] << 8)
+    inst_ptrs = [word(o) for o in range(0x10, MODULE_TRACKS_AT, 2)]
+    n_old = (word(0x0C) - word(0x0A))                    # tracks in the old table
+    tracks = [module[word(0x0A) - base + i] | (module[word(0x0C) - base + i] << 8) for i in range(n_old)]
+    song_at = word(HEADER_SONG) - base
+    lines = [module[i:i + 4] for i in range(song_at, len(module) - 4, 4)]
+    n_lines = -(-seconds * fps // song_frames(module))      # round up: a line is kept if any of it is heard
+    if n_lines >= len(lines):
+        raise SystemExit(f"the song has {len(lines)} lines and the title needs {n_lines}: nothing to trim")
+    kept = [bytes(line) for line in lines[:n_lines]]
+    used = sorted({t for line in kept for t in line if t != 0xFF})
+    if any(t >= n_old or not tracks[t] for t in used):
+        raise SystemExit("a song line in the first seconds uses a track that does not exist")
+    n_tracks = used[-1] + 1
+    # where each track ends: at the next thing in the module (the next track, or the song)
+    starts = sorted({t for t in tracks if t} | {base + song_at})
+    def track_bytes(t: int) -> bytes:
+        a = tracks[t] - base
+        b = starts[starts.index(tracks[t]) + 1] - base
+        return bytes(module[a:b])
+    inst_lo = min(p for p in inst_ptrs if p)
+    inst_end = min(t for t in tracks if t)
+    inst_data = bytes(module[inst_lo - base:inst_end - base])
+
+    out = bytearray(module[:0x10])
+    lo_at = MODULE_TRACKS_AT
+    hi_at = lo_at + n_tracks
+    inst_new = hi_at + n_tracks
+    for p in inst_ptrs:
+        out += bytes([0, 0]) if not p else ((p - inst_lo + base + inst_new).to_bytes(2, "little"))
+    out += bytes(2 * n_tracks)                           # the track tables, filled in below
+    out += inst_data
+    track_new = {}
+    for t in used:
+        track_new[t] = base + len(out)
+        out += track_bytes(t)
+    song_new = base + len(out)
+    for line in kept:
+        out += line
+    out += bytes([0xFE, 0x00]) + song_new.to_bytes(2, "little")      # go back to the first line
+    for t, a in track_new.items():
+        out[lo_at + t] = a & 0xFF
+        out[hi_at + t] = a >> 8
+    for off, v in ((0x0A, base + lo_at), (0x0C, base + hi_at), (HEADER_SONG, song_new)):
+        out[off:off + 2] = v.to_bytes(2, "little")
+    return bytes(out)
+
+
+def full_module() -> bytes:
+    """The whole song, relocated to MODULE_AT."""
+    module = bytearray(blocks(SAP.read_bytes())[MODULE_LO])
     if module[:4] != b"RMT4":
         raise SystemExit("not an RMT4 module")
-    n = relocate_player(player)
     relocate_module(module)
-    if player[0x0270] != 0x4C or (player[0x0271] | (player[0x0272] << 8)) != PLAYER_AT + 0x027F:
-        raise SystemExit("the init entry did not land where the game calls it")
+    return bytes(module)
+
+
+def main() -> None:
+    parts = blocks(SAP.read_bytes())
+    full = full_module()
+    module = bytearray(trim_module(full))
     OUT.mkdir(exist_ok=True)
-    (OUT / "stomper_player.bin").write_bytes(player)
+    (OUT / "stomper_module_full.bin").write_bytes(full)      # the whole song (not built into the game; tests/test_song.py compares)
     (OUT / "stomper_module.bin").write_bytes(module)
-    print(f"player {len(player)} bytes at ${PLAYER_AT:04X}, {n} addresses moved")
+    for name, (at, vars_at) in (("stomper_player.bin", (0x9C00, 0xB350)), ("stomper_player_cart.bin", (CART_PLAYER_AT, CART_VARS_AT))):
+        place(at, vars_at)
+        player = bytearray(parts[PLAYER_LO])
+        n = relocate_player(player)
+        if player[0x0270] != 0x4C or (player[0x0271] | (player[0x0272] << 8)) != PLAYER_AT + 0x027F:
+            raise SystemExit("the init entry did not land where the game calls it")
+        (OUT / name).write_bytes(player)
+        print(f"player {len(player)} bytes at ${PLAYER_AT:04X}, variables at ${VARS_AT:04X}, {n} addresses moved ({name})")
     print(f"module {len(module)} bytes at ${MODULE_AT:04X}")
 
 

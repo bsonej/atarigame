@@ -8,7 +8,8 @@
 #   pixel 2  steel grey
 #   pixel 3  white (ice blue in an alt tile)
 #
-# Row 0 (the score row), the title screen and the game over screen are not banded: they use "hud" for pixel 1.
+# Row 0 (the score row) and the title screen are not banded: they use "hud" for pixel 1. The game over screen is banded like the
+# playfield (its row 0 is the score row's).
 #
 # Mr. Bubble has three colours (assets/sprites.txt). The first two are entries of their own:
 #

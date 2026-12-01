@@ -1039,6 +1039,51 @@ class Teleports(unittest.TestCase):
                            door=ba.door_bytes(tiles), twins=ba.twin_families(tiles), teleport=tuple(tele) if tele else None)
 
 
+class LevelOverflow(unittest.TestCase):
+    """Maps that do not fit at $0700 go to LEVELS_HI (above the title song), then to LEVELS2 (after the code); the level
+    tables stay in LEVELS."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        tiles = ba.parse_tiles(ROOT / "assets" / "tiles.txt")
+        cls.levels = ba.load_levels(ROOT / "assets", tiles)
+        cls.sizes = [ba.level_size(lv) for lv in cls.levels]
+
+    @staticmethod
+    def segments(text: str) -> list[str]:
+        return [ln.split(";")[0].strip() for ln in text.splitlines() if ln.strip().startswith(".segment")]
+
+    def test_levels_that_fit_stay_in_the_first_area(self) -> None:
+        text = ba.render_levels(self.levels)
+        self.assertNotIn("LEVELS_HI", text)
+        self.assertNotIn("LEVELS2", text)
+
+    def test_the_first_level_that_does_not_fit_starts_the_high_area_and_the_tables_go_back(self) -> None:
+        cap = ba.LEVEL_TABLES * len(self.levels) + self.sizes[0] + self.sizes[1]
+        text = ba.render_levels(self.levels, cap=cap)
+        lines = text.splitlines()
+        second = next(i for i, ln in enumerate(lines) if "LEVELS_HI" in ln)
+        self.assertEqual(lines[second + 1], f"{self.levels[2]['name']}:", "levels 1 and 2 fill the first area exactly: the third is the first to spill")
+        self.assertEqual(self.segments(text), [".segment \"LEVELS_HI\"", ".segment \"LEVELS\""])
+        self.assertEqual(lines.index('        .segment "LEVELS"'), next(i for i, ln in enumerate(lines) if ln.startswith("LEVEL_COUNT")) - 1)
+
+    def test_what_does_not_fit_there_either_follows_the_code(self) -> None:
+        cap = ba.LEVEL_TABLES * len(self.levels) + self.sizes[0]
+        text = ba.render_levels(self.levels, cap=cap, hi_cap=self.sizes[1])
+        lines = text.splitlines()
+        self.assertEqual(self.segments(text), [".segment \"LEVELS_HI\"", ".segment \"LEVELS2\"", ".segment \"LEVELS\""])
+        first = lambda seg: next(i for i, ln in enumerate(lines) if f'"{seg}"' in ln)
+        self.assertEqual(lines[first("LEVELS_HI") + 1], f"{self.levels[1]['name']}:")
+        self.assertEqual(lines[first("LEVELS2") + 1], f"{self.levels[2]['name']}:")
+
+    def test_a_level_too_big_for_the_high_area_skips_it(self) -> None:
+        cap = ba.LEVEL_TABLES * len(self.levels) + self.sizes[0]
+        text = ba.render_levels(self.levels, cap=cap, hi_cap=self.sizes[1] - 1)
+        self.assertEqual(self.segments(text), [".segment \"LEVELS_HI\"", ".segment \"LEVELS2\"", ".segment \"LEVELS\""])
+        lines = text.splitlines()
+        self.assertEqual(lines[lines.index(next(ln for ln in lines if '"LEVELS2"' in ln)) + 1], f"{self.levels[1]['name']}:")
+
+
 class Buttons(unittest.TestCase):
     """The link layer: a second grid after ``links:`` that says what each button sets off and which parts fall."""
 
@@ -1110,7 +1155,7 @@ class RealAssets(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ba.build(ROOT, Path(tmp))
             names = {p.name for p in Path(tmp).iterdir()}
-            self.assertEqual(names, {"tiles.inc", "tileflags.inc", "helix.inc", "charset.inc", "font.inc", "palette.inc", "fade.inc", "dissolve.inc", "sprites.inc", "levels.inc", "screens.inc", "splash.inc"})
+            self.assertEqual(names, {"tiles.inc", "tileflags.inc", "helix.inc", "charset.inc", "font.inc", "palette.inc", "fade.inc", "dissolve.inc", "sprites.inc", "levels.inc", "levels_cart.inc", "screens.inc", "splash.inc"})
             self.assertIn("T_BRICK", (Path(tmp) / "tiles.inc").read_text())
             self.assertIn("T_DIGIT0       = 16", (Path(tmp) / "tiles.inc").read_text())
             self.assertIn("level1_spawn", (Path(tmp) / "levels.inc").read_text())

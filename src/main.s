@@ -89,15 +89,25 @@ AUDC4   = $D207
 PMBASE  = $D407
 ; Happy Pokey Stomper (Roland Voss / Triace, 2014). tools/build_song.py places the RMT player
 ; at $9C00 and the module at $A400. The player keeps its pointers in a_best..tt_j ($CB-$DD).
-RMT_INIT   = $9E70
-RMT_PLAY   = $9E73
-RMT_STOP   = $9E79
+.ifdef CART
+RMT_BASE   = $7800                      ; the cartridge hides everything from $A000 up, so there the player is in RAM at $7800
+RMT_VARS   = $9C00                      ; ... and so are its variables
+.else
+RMT_BASE   = $9C00
+RMT_VARS   = $B350
+.endif
+        .export RMT_BASE, RMT_VARS      ; for tests/test_game.py
+RMT_INIT   = RMT_BASE + $0270
+RMT_PLAY   = RMT_BASE + $0273
+RMT_STOP   = RMT_BASE + $0279
 RMT_MODULE = $A400
 
 ; ---- memory layout (must match cfg/atari-xex.cfg) --------------------------
 CHARSET_ADDR = $6000
 SCREEN  = $6500         ; 24 rows x 40 columns (1 KB reserved)
 SPLASH_TEXT = 22        ; the title's two text rows (22 and 23) are rows of the screen RAM, under the picture
+CREDIT_LINES = 8        ; the last lines of the bitmap are not part of the picture: they are shown below the text rows (tools/credit.py)
+CREDIT_AT = SPLASH_LINES - CREDIT_LINES   ; the first of them
 PMAREA  = $7000         ; 2 KB aligned, single-line resolution
 PM0     = PMAREA + $0400
 PM_YOFF = 32            ; PM byte index of the first playfield scan line
@@ -2547,10 +2557,9 @@ enter_gameover:
         lda #1
         sta newhi
 @nohi:  jsr draw_gameover
-        jsr title_colors
-        lda #$44
-        sta COLOR3              ; red "game over"
-        jsr pal_uniform
+        jsr game_colors         ; the rainbow of the playfield, a hue a row
+        lda #$4A
+        sta pal3 + 7            ; red "game over" (the heading's row)
         lda score
         sta dn
         lda score+1
@@ -2578,6 +2587,9 @@ enter_gameover:
 ; Load the map for lvlidx, put the player at its start and play the "come to life" animation.
 begin_level:
         jsr tune_off            ; leaving the title (a new game, or the demo) lets the tune go
+.ifdef CART
+        jsr fetch_level         ; the level's data comes out of its ROM bank into LEVEL_BUF
+.endif
         ldx lvlidx
         lda level_lo,x
         sta ptr
@@ -2646,6 +2658,55 @@ begin_level:
         jsr draw_hud            ; the numbers are right from the first frame
         jsr set_dl_play         ; (from the title this is the change of display list: it happens at the next vertical blank)
         jmp game_colors
+
+.ifdef CART
+; The cartridge. ROM is 16 banks of 8 KB, one of which shows at a time at $A000-$BFFF; writing to $D500+bank picks it
+; (Atarimax 128 KB cartridge: the type that flash carts and emulators know best). Bank 1, the home bank, holds the title
+; picture and song and stays selected except while a level is being copied. See tools/mkcart.py for what is in each bank.
+CARTBANK   = $D500
+BANK_HOME  = 1
+LEVEL_BUF  = $0700              ; where the level being played is (the 6 KB at $0700 are free RAM without DOS)
+        .export LEVEL_BUF, level_bank, level_src_lo, level_src_hi, level_len_lo, level_len_hi, fetch_level   ; for tests/test_cart.py
+
+; Copy the data of level lvlidx from its bank into LEVEL_BUF and put the home bank back.
+fetch_level:
+        ldx lvlidx
+        lda level_src_lo,x
+        sta ptr
+        lda level_src_hi,x
+        sta ptr+1
+        lda #<LEVEL_BUF
+        sta ptr2
+        lda #>LEVEL_BUF
+        sta ptr2+1
+        lda level_len_lo,x
+        sta tmp
+        lda level_len_hi,x
+        sta tmp2
+        ldy level_bank,x
+        sta CARTBANK,y
+        ldy #0
+@page:  lda tmp2
+        beq @tail
+@pb:    lda (ptr),y
+        sta (ptr2),y
+        iny
+        bne @pb
+        inc ptr+1
+        inc ptr2+1
+        dec tmp2
+        jmp @page
+@tail:  lda tmp
+        beq @done
+@tb:    lda (ptr),y
+        sta (ptr2),y
+        iny
+        cpy tmp
+        bne @tb
+@done:  ldy #BANK_HOME
+        sta CARTBANK,y
+        rts
+.endif
 
 ; Expand the zero-run map at ptr into the 960-byte screen. A 0 is followed by the number of zeros to write
 ; (1-255); any other byte is one tile. Stops after exactly 960 bytes, which is the whole playfield.
@@ -2738,29 +2799,57 @@ draw_title:
         PUTSTR str_hiscore, 23, 13
         rts
 
-; The game-over card: a brick frame (rows 1 and 23 solid, the rows between framed at the edges) and its three
-; labels. The score digits, the hi-score digits and NEW HIGH SCORE are written over it by enter_gameover.
+; The game-over card. Bubbles do not die, they pop: platform tiles are scattered round the edge like pixels, thick at the
+; screen's edge and thinning out five tiles in (a different scatter every time, from POKEY's random numbers), with the middle
+; left open; the playfield's rainbow (game_colors: a hue a row, starting where this level's would) paints them. A BOOM
+; either side of the heading; the labels are written over the rest, the score digits, the hi-score digits and NEW HIGH SCORE
+; by enter_gameover.
+RANDOM  = $D20A
 draw_gameover:
         jsr clear_screen
-        ldx #39
-        lda #T_BRICK
-@bar:   sta SCREEN + 40,x
-        sta SCREEN + 23 * 40,x
-        dex
-        bpl @bar
-        ldx #2
-@side:  lda row_lo,x
+        lda #0
+        sta ty                  ; row
+@row:   ldx ty
+        lda row_lo,x
         sta ptr
         lda row_hi,x
         sta ptr+1
-        ldy #0
-        lda #T_BRICK
+        stx tmp                 ; rows from the top edge ...
+        lda #23
+        sec
+        sbc ty                  ; ... and from the bottom: the nearer one
+        cmp tmp
+        bcs @v
+        sta tmp
+@v:     ldy #0                  ; column
+@col:   sty tmp2
+        tya
+        cmp #20
+        bcc @h
+        lda #39
+        sec
+        sbc tmp2                ; columns from the right edge
+@h:     cmp tmp
+        bcc @d
+        lda tmp                 ; a = how many tiles from the nearest edge
+@d:     cmp #4
+        bcs @next               ; the open middle
+        tax
+        lda RANDOM
+        cmp go_dust,x
+        bcs @next
+        lda #T_PLATFORM
         sta (ptr),y
-        ldy #39
-        sta (ptr),y
-        inx
-        cpx #23
-        bne @side
+@next:  iny
+        cpy #40
+        bne @col
+        inc ty
+        lda ty
+        cmp #24
+        bne @row
+        lda #T_BOOM
+        sta SCREEN + 7 * 40 + 11
+        sta SCREEN + 7 * 40 + 27
         PUTSTR str_over, 7, 15
         PUTSTR str_score, 10, 13
         PUTSTR str_hiscore, 12, 13
@@ -2822,10 +2911,10 @@ build_title_dl:
         jsr dl_emit
         lda #>splash_b
         jsr dl_emit
-        ldx #SPLASH_LINES - SPLASH_SPLIT - 2
+        ldx #CREDIT_AT - SPLASH_SPLIT - 2
         lda #$0E
         jsr dl_emit_x
-        lda #$8E
+        lda #$8E                ; the last line of the picture: the display-list interrupt for the text rows' colours
         jsr dl_emit
         lda #$44
         jsr dl_emit
@@ -2835,6 +2924,15 @@ build_title_dl:
         jsr dl_emit
         lda #$04
         jsr dl_emit
+        lda #$4E                ; and under the text, the bottom of the bitmap: the credit (tools/credit.py)
+        jsr dl_emit
+        lda #<(splash_b + (CREDIT_AT - SPLASH_SPLIT) * 40)
+        jsr dl_emit
+        lda #>(splash_b + (CREDIT_AT - SPLASH_SPLIT) * 40)
+        jsr dl_emit
+        ldx #CREDIT_LINES - 1
+        lda #$0E
+        jsr dl_emit_x
         lda #$41
         jsr dl_emit
         lda #<dlist_title
@@ -2971,34 +3069,6 @@ game_colors:
 @pegw:  dex
         bpl @pegc1
 @pegc:  rts
-
-title_colors:
-        lda #$2A
-        sta COLOR0
-        lda #$24
-        sta COLOR1
-        lda #$0E
-        sta COLOR2
-        lda #$1E
-        sta COLOR3              ; yellow title text
-        lda #$00
-        sta COLOR4
-        ; fall through: every row gets the colours just set
-
-; Every row of the screen uses COLOR0-3 (the title and game over screens are not banded).
-pal_uniform:
-        ldx #23
-@l:     lda COLOR0
-        sta pal0,x
-        lda COLOR1
-        sta pal1,x
-        lda COLOR2
-        sta pal2,x
-        lda COLOR3
-        sta pal3,x
-        dex
-        bpl @l
-        rts
 
 ; ---- the title's picture -------------------------------------------------------------------------------------------
 ; The title uses its own display list (dlist_title): SPLASH_LINES single-line rows of mode E for the picture
@@ -6638,9 +6708,13 @@ ai_ground:
         rts
 
 ; ---------------------------------------------------------------------------
+.ifdef CART
+        .include "gen/levels_cart.inc"  ; the maps, one segment a ROM bank, and the level tables (RODATA, in RAM)
+.else
         .segment "LEVELS"           ; the maps live at $0700 (free RAM: no DOS). They no longer fit beside the code.
 
-        .include "gen/levels.inc"       ; the maps and the level tables
+        .include "gen/levels.inc"       ; the maps and the level tables (the ones that do not fit spill into LEVELS2, after the code)
+.endif
 
         .segment "RODATA"
 
@@ -6824,6 +6898,9 @@ str_blank5:  BLANK 5
 str_blank10: BLANK 10
 str_blank19: BLANK 19
 
+; How likely a platform tile is 0, 1, 2, 3 and 4 tiles from the edge of the game-over card (out of 256).
+go_dust: .byte $F0, $C0, $90, $60, $30
+
 ; ---------------------------------------------------------------------------
 ; The picture is unpacked into this RAM at startup (see unpack_splash). The packed bytes are the PACK segment.
 ; splash_b is the second 4 KB block: ANTIC cannot cross a 4 KB boundary in the middle of a mode-E line.
@@ -6844,9 +6921,19 @@ dlist_title: .res 192
         .include "gen/charset.inc"
 
 ; The title song, loaded with the program: the player, then the module on the next page.
+.ifdef CART
+        .segment "SONGP"                ; the player is copied to RAM at start-up; the module stays in ROM (bank 1, at $A400)
+        .assert * = $7800, error, "the stomper player is assembled for $7800 in the cartridge"
+        .incbin "gen/stomper_player_cart.bin"
+        .assert * = $7800 + $07D1, error, "the stomper player changed size"
+        .segment "SONG"
+        .incbin "gen/stomper_module.bin"
+.else
         .segment "SONG"
         .assert * = $9C00, error, "the stomper player is assembled for $9C00"
         .incbin "gen/stomper_player.bin"
         .assert * = $9C00 + $07D1, error, "the stomper player changed size"
         .res $A400 - $9C00 - $07D1
         .incbin "gen/stomper_module.bin"
+        .assert * <= $A800, error, "the song module has grown into the room the levels use above it (LEVELS_HI, $A800)"
+.endif

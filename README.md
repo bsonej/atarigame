@@ -83,12 +83,19 @@ game's `dlist` at `$6400`):
 
 ```
 24 blank lines                       the same top as the game's display list
-176 lines of ANTIC mode E            the picture: 160 x 176, 4 colours, 40 bytes a line (22 text rows' worth)
+168 lines of ANTIC mode E            the picture: 160 x 168, 4 colours, 40 bytes a line
   LMS $8000  lines 0-101             one load-memory-scan per 4 KB block: ANTIC's address counter cannot cross a 4 KB
-  LMS $9000  lines 102-175           boundary inside a line (102 lines are 4080 bytes; the packer pads up to $9000)
-  DLI on line 175                    sets the text rows' colours
-2 lines of mode 4 text               rows 22 (PRESS FIRE TO START, blinking) and 23 (HI-SCORE) of the screen RAM at $6500
+  LMS $9000  lines 102-167           boundary inside a line (102 lines are 4080 bytes; the packer pads up to $9000)
+  DLI on line 167                    sets the text rows' colours
+2 rows of mode 4 text                rows 22 (PRESS FIRE TO START, blinking) and 23 (HI-SCORE) of the screen RAM at $6500
+8 lines of ANTIC mode E              the last 8 lines of the bitmap (168-175, LMS $9A50): the credit line
 ```
+
+The bitmap file has 176 lines, but the last 8 are not part of the picture: the display list shows them below the text rows, and
+they hold the credit, "BRIAN JONES 2026, HOMAGE TO RON ROSEN 1982", drawn as pixels in the font's 3x5 letters and the
+picture's navy (the text is too long for the 40 columns of a text row, and the font has no B or J: those tile ids are the blade
+hazard's). `python3 tools/credit.py` rewrites those 8 lines of `assets/splash.txt` from `CREDIT` in that file (safe to run again);
+`tools/make_splash.py` does the same after converting the picture. `CREDIT_LINES` in `src/main.s` and `tools/credit.py` must agree.
 
 - **Pixels and colours.** Mode E pixel values 0-3 are the background `COLBK` and `COLPF0-2`; they come from the shadow
   registers `COLOR4` and `COLOR0-2`, set from four entries of `assets/palette.txt`: `splash_bg` (pink, also the border
@@ -98,7 +105,11 @@ game's `dlist` at `$6400`):
   tables holds the same colours). Edit the entries to retint the picture; the lowest bit of a luminance is not used.
 - **Rows 0-21 of the screen RAM are not shown on the title** (the picture replaces them), so `assets/screens/title.txt` only
   has the HI-SCORE label in row 23; the game writes PRESS FIRE TO START in row 22 and the digits in row 23, column 22.
-  The game over screen is unchanged (the normal display list with its colour bands).
+  The game-over screen has the normal display list, with the playfield's rainbow (`game_colors`: a hue a row, starting where the
+  level just played would) and is drawn by `draw_gameover`: platform tiles scattered round the edge like pixels, nearly solid
+  at the screen's edge and thinning out five tiles in (the odds are `go_dust` in `src/main.s`; the scatter is different every time,
+  from POKEY's random register), the middle left open for the labels, and a BOOM either side of the heading: bubbles do not die,
+  they pop. The heading is red (`pal3` of its row); `assets/screens/gameover.txt` is only a sketch of the labels.
 - **Switching display lists** is done at the vertical blank, so it cannot tear: a mode change writes `SDLSTL` (the OS
   copies it at the next blank, together with the colour shadows), and a deferred vertical-blank routine (`vbi_hook`,
   installed with `SETVBV`) picks the display-list interrupt routine (`dli_title` or `dli`) that matches the display list the
@@ -107,6 +118,11 @@ game's `dlist` at `$6400`):
   the screen RAM and the pal tables, so the picture never shows the game's colours. Going from the title into a game
   fills everything first and switches at the next blank (the text rows may show a frame of the game's last two rows).
   Players and missiles are hidden on the title.
+- **The song** (Happy Pokey Stomper, an RMT module) plays only while the title is up, 10 seconds, and starts again from its
+  first line every time the title comes back. `tools/build_song.py` therefore stores only the song lines that can be heard in that
+  time (2 of the 19: a line is 64 rows of 6 frames, 6.4 seconds at 60 Hz), the 4 tracks they use, and a jump back to the start; the module
+  is about 800 bytes instead of 3907. If the title's idle time (`TITLE_IDLE_SECS`) is made longer, change `TITLE_SECS` in `tools/build_song.py`
+  too (it fails if the song has fewer lines than needed). The room it left above the song holds `LEVELS_HI`.
 - **Colours of the background** are held by `update_fx` each frame (`COLOR4`): the picture's pink on the title, black elsewhere.
 
 ### The picture and how it was made
@@ -130,7 +146,7 @@ Regenerate with `python3 tools/make_splash.py assets/splash-source.webp --previe
 (`pip install pillow` first; it overwrites `assets/splash.txt`, so keep hand edits elsewhere). Draw a preview of any
 `splash.txt` with `python3 tools/make_splash.py --show assets/splash.txt /tmp/splash.png` (the colours are atari800's NTSC palette,
 from `tools/atari_palette.py`, 3 x 2 upscale = the pixel shape on a TV). Dropped in the conversion: the (R) mark, the period after EST, and the finest grain.
-`tools/build_assets.py` checks `splash.txt` (176 rows of 160 characters `0`-`3`) and packs it, four pixels to a byte (leftmost in the top bits).
+`tools/build_assets.py` checks `splash.txt` (176 rows of 160 characters `0`-`3`, the last 8 being the credit) and packs it, four pixels to a byte (leftmost in the top bits).
 
 ## Play it in the browser
 
@@ -151,12 +167,38 @@ task run-map -- 4   # run with games starting on map 4 (to try the factory parts
 task check-levels # are all items on every map reachable? (a quick static check, see below)
 task editor       # the drag-and-drop level editor in your browser (see "Level editor" below); its Sprite editor page edits Mr. Bubble
 task test         # asset-tool tests + headless game tests (about 12 minutes)
+task build-cart   # build build/atarigame.car (and .rom), the 128 KB cartridge (see "The cartridge")
+task run-cart     # build it and start it in atari800
 task --list
 ```
 
 Controls (set in `~/.atari800.cfg`, `SDL2_JOY_0_*`, for a laptop without a keypad): arrow keys move, Up/Down climb
 ladders, Space jumps and starts the game. atari800's stock mapping was keypad 8/5/4/6 and right Ctrl.
 In the emulator: F5 warm reset, F9 quit.
+
+## The cartridge
+
+`task build-cart` makes `build/atarigame.car`, a 128 KB **Atarimax / MaxFlash** cartridge (`.car` type 41; `build/atarigame.rom` is
+the same ROM without the 16 byte header, for flashing). The `.xex` has room for about 12 KB of level data (the 6 KB at `$0700`, 2.8 KB above the title song, `LEVELS_HI`, and about
+3 KB after the code, `LEVELS2`: the maps fill them in that order, and the level tables stay at `$0700`); the cartridge has 80 KB, so a few
+hundred levels (the level number is a byte, so 255 at most). The game itself is unchanged: it runs from RAM, the same code as the `.xex`.
+
+The window is `$A000-$BFFF` (8 KB); writing to `$D500+n` shows bank `n` there. The 16 banks:
+
+| Bank | Holds |
+| --- | --- |
+| 0 | boot: the cartridge header at `$BFFA` (run address, `$BFFD` = 4 so the OS starts it) and a small stub that copies the game into RAM |
+| 1 | home: the character set, the title song's module (`$A400`) and the packed title picture (`$B600`); shown at all times except while a level is copied |
+| 2-4 | the program (`$2000-...`) and the title song's player (at `$7800` here: the `.xex` puts it at `$9C00`, which a cartridge covers), copied to RAM at start |
+| 5-14 | the levels, never split between banks (`render_levels_cart`); one is copied to `$0700` when it starts (`fetch_level`) |
+| 15 | a second copy of the boot bank, for the cartridges and emulators that start at the last bank |
+
+Everything that reads a level reads it from `$0700`, as it does in the `.xex`, so the game's code does not know which build it is.
+Any other 8 KB bank-switched type works the same way with a different header: with `mkcart.py` the 1 MB type (42) takes the same
+image unchanged (only `$D500-$D50F` is written) and a 1 MB image with more level banks needs `CART_LEVEL_BANKS` and `LEVEL_BANKS`
+raised. `task build-cart-test` builds the same cartridge with the joystick read from RAM; the emulator tests run on it with
+`ATARI_IMAGE=build/atarigame-cart-test.car ATARI_LABELS=build/cart-test/game.lbl python3 -m unittest tests.test_game`, and
+`tests/test_cart.py` checks the packing, the ROM and that every level comes out of its bank intact.
 
 ## Layout
 
@@ -173,13 +215,14 @@ In the emulator: F5 warm reset, F9 quit.
 | `assets/screens/*.txt` | Full-screen text maps (`title`, `gameover`). Letters/digits come from the font; a lowercase letter is the same glyph in the second text colour; `#` `*` `^` are tiles. Comments start with `#!`. |
 | `tools/build_assets.py` | Validates the assets and generates `src/gen/*.inc` (charset with the font merged in, `.charmap` so `.byte "TEXT"` works, the tile flags table, the chutes' thread, sprites, levels with their pegs and level tables, screens). |
 | `tools/mkxex.py` | Packs the linker output into an Atari `.xex` with a RUNAD. |
+| `tools/mkcart.py`, `tools/cartboot.s` | Pack the cartridge build into banks and a `.car` (with the boot stub). See "The cartridge". |
 | `tools/headless.py` | Runs the game in atari800's monitor with no window, frame by frame, for tests. |
 | `cfg/` | ld65 memory layouts (normal and TEST). |
 | `tools/levelcheck.py` | Static reachability check for maps (`task check-levels`). |
 | `tools/render_level.py` | Draws a compiled level (end caps and all) to a PNG: `python3 tools/render_level.py assets/levels/level4.txt out.png --scale 7`. |
 | `tools/editor_server.py` | The small local web server behind the level and sprite editors: serves `web/`, reads and writes `assets/levels/`, `assets/sprites.txt` and Mr. Bubble's colours in `assets/palette.txt`. |
 | `web/` | The level editor (plain ES modules, no build step): `editor.mjs` (the page), `model.mjs` (level text and compiling), `engine.js` (the game's rules in JavaScript, for test play), `render.js`, `palette.js`. The sprite editor is `sprites.html` + `sprites.js` (the page) and `spritemodel.js` (parsing, writing, undo, the preview cycles). |
-| `tests/` | `test_assets.py` (asset validation, tile flags, end caps, pegs), `test_game.py` (plays the real 6502 code), `test_factory.py` (each factory part and its end caps), `test_levelcheck.py`, `test_editor_server.py` (levels and sprites), `test_engine.py` (the editor's engine against the game in the emulator), `test_js.py` + `tests/js/` (node tests of the editor code). |
+| `tests/` | `test_assets.py` (asset validation, tile flags, end caps, pegs), `test_game.py` (plays the real 6502 code), `test_factory.py` (each factory part and its end caps), `test_levelcheck.py`, `test_editor_server.py` (levels and sprites), `test_engine.py` (the editor's engine against the game in the emulator), `test_js.py` + `tests/js/` (node tests of the editor code), `test_cart.py` (the cartridge: packing, ROM, every level out of its bank). |
 
 ## Factory parts
 
@@ -529,5 +572,5 @@ the player is a few pixels off from the floor (he should hover 2 lines above it)
 
 ## Memory map
 
-`$0700-$1EDF` the level maps (zero-run packed, with each level's link tables) · `$1EE0-$1FFF` the RAM of slides, blades, and buttons and falling parts · `$2000-$5FFF` code and data (sprites) · `$6000` character set (1 KB aligned) · `$6400` display lists (filled at startup) ·
-`$6500` screen (40x24) · `$8000-$9B8F` the title picture once unpacked · `$9C00` the title song (player, module at `$A400`) · `$B600` the packed picture · `$7000` player/missile area (2 KB aligned; the missiles, Mr. Bubble's third colour, at `$7300`; player 0 at `$7400`, the pegs are players 1 and 2 and Mr. Bubble's eyes player 3) · zero page `$80-$F7` · tables for timed tiles, pegs and belt animation at `$0600-$06DF` (the TEST build's joystick bytes are at `$06F0`) · the sliding platforms of the level now on screen at `$1EE0` · the blade list for the level now on screen at `$1F00`.
+`$0700-$1EDF` the level maps (zero-run packed, with each level's link tables; the ones that do not fit go to `$A800-$B34F` (`LEVELS_HI`), then follow the code, `LEVELS2`, from about `$53F9`; in the cartridge build this is a buffer holding the one level being played) · `$1EE0-$1FFF` the RAM of slides, blades, and buttons and falling parts · `$2000-$5FFF` code and data (sprites) · `$6000` character set (1 KB aligned) · `$6400` display lists (filled at startup) ·
+`$6500` screen (40x24) · `$8000-$9B8F` the title picture once unpacked · `$9C00` the title song (player, then the module at `$A400`: about 800 bytes, trimmed to what plays in the 10 s the title lasts) · `$B600` the packed picture · `$7000` player/missile area (2 KB aligned; the missiles, Mr. Bubble's third colour, at `$7300`; player 0 at `$7400`, the pegs are players 1 and 2 and Mr. Bubble's eyes player 3) · zero page `$80-$F7` · tables for timed tiles, pegs and belt animation at `$0600-$06DF` (the TEST build's joystick bytes are at `$06F0`) · the sliding platforms of the level now on screen at `$1EE0` · the blade list for the level now on screen at `$1F00`.

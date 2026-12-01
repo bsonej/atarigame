@@ -37,6 +37,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_assets as ba  # noqa: E402
+import credit  # noqa: E402
 from render_level import atari_rgb, write_png  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -292,7 +293,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if not args.source:
             ap.error("give the picture to convert (or use --show)")
-        bitmap = convert(Path(args.source), args.top, args.pixel_aspect)
+        bitmap = credit.stamp(convert(Path(args.source), args.top, args.pixel_aspect))   # the bottom 8 lines are the credit
     except ba.AssetError as exc:
         print(f"make_splash: {exc}", file=sys.stderr)
         return 1

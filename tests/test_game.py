@@ -178,17 +178,29 @@ class Base(unittest.TestCase):
 # ---------------------------------------------------------------------------
 @needs_emulator
 class TitleScreen(Base):
+    def test_the_title_shows_the_credit_lines_of_the_bitmap_under_its_text_rows(self) -> None:
+        """The display list ends: the picture's last line (with the interrupt), the two text rows, the last 8 lines of the bitmap, jump."""
+        g = self.g
+        dl = g.mem(g.labels["dlist_title"], 256)
+        end = dl.index(0x41)
+        credit_at = g.labels["splash_b"] + (176 - 8 - 102) * 40
+        self.assertEqual(dl[end - 15:end + 1].hex(" "), " ".join(f"{b:02x}" for b in (
+            0x8E, 0x44, g.labels["SCREEN"] + 22 * 40 & 255, g.labels["SCREEN"] + 22 * 40 >> 8, 0x04,
+            0x4E, credit_at & 255, credit_at >> 8, *[0x0E] * 7, 0x41)))
+        self.assertEqual(g.mem(g.labels["splash_b"] + (176 - 8 - 102) * 40, 256)[:40].count(0), 40, "the first credit line (above the lettering) is blank")
+
     def test_the_splash_plays_the_stomper(self) -> None:
         """Happy Pokey Stomper runs on the title, and fire still starts the game."""
         g = self.g
         self.assertEqual(g.mem(0xA400, 256)[:4], b"RMT4", "the song module is loaded")
-        self.assertEqual(g.mem(0x9E70, 256)[:3], bytes([0x4C, 0x7F, 0x9E]), "the player init entry")
-        pos = g.mem(0xB3F7, 256)[0]
+        base, variables = g.labels["RMT_BASE"], g.labels["RMT_VARS"]  # $9C00 and $B350 in the .xex; $7800 and $9C00 in the cartridge
+        self.assertEqual(g.mem(base + 0x270, 256)[:3], bytes([0x4C, (base + 0x27F) & 255, (base + 0x27F) >> 8]), "the player init entry")
+        pos = g.mem(variables + 0xA7, 256)[0]
         g.idle(120)
         self.assertEqual(g.mode, TITLE, "two seconds of the song leaves the title up")
         self.assertEqual(g.mem(0xA400, 256)[:4], b"RMT4", "the player does not write over its module")
-        self.assertGreater(g.mem(0xB3F7, 256)[0], pos, "the tune steps forward through the track")
-        freqs = g.mem(0xB3E8, 256)[:4]
+        self.assertGreater(g.mem(variables + 0xA7, 256)[0], pos, "the tune steps forward through the track")
+        freqs = g.mem(variables + 0x98, 256)[:4]
         self.assertTrue(any(freqs), f"the tune has a pitch, not just a beep ({list(freqs)})")
         ptr = int.from_bytes(g.mem(0xD1, 256)[:2], "little")
         self.assertTrue(0xA400 <= ptr < 0xB343, f"the song pointer left the module (${ptr:04X})")
@@ -216,13 +228,16 @@ class TitleScreen(Base):
             else:
                 i += 1
             lines += 1
-        self.assertEqual(lines, _ba.SPLASH_H)
+        self.assertEqual(lines, _ba.SPLASH_H - 8, "the picture is the bitmap but for its last 8 lines (the credit)")
         self.assertEqual(lms, [(0, L["splash"]), (_ba.SPLASH_SPLIT, L["splash_b"])])
         self.assertEqual(L["splash"] % 0x1000, 0)
         self.assertEqual(L["splash_b"], L["splash"] + 0x1000)
         self.assertEqual(dl[i - 1] & 0x80, 0x80, "the last line of the picture has the interrupt that sets the text colours")
-        # ... then the two text rows (the last two rows of the screen RAM) and the jump back to the top
-        self.assertEqual(dl[i : i + 7], bytes([0x44, (self.g.screen_addr + 22 * COLS) & 0xFF, (self.g.screen_addr + 22 * COLS) >> 8, 0x04, 0x41, L["dlist_title"] & 0xFF, L["dlist_title"] >> 8]))
+        # ... then the two text rows (the last two rows of the screen RAM), the credit (the bitmap's last 8 lines) and the jump back to the top
+        credit_at = L["splash_b"] + (_ba.SPLASH_H - 8 - _ba.SPLASH_SPLIT) * 40
+        self.assertEqual(dl[i : i + 17], bytes([0x44, (self.g.screen_addr + 22 * COLS) & 0xFF, (self.g.screen_addr + 22 * COLS) >> 8, 0x04,
+                                                 0x4E, credit_at & 0xFF, credit_at >> 8, *[0x0E] * 7,
+                                                 0x41, L["dlist_title"] & 0xFF, L["dlist_title"] >> 8]))
         # the picture is in memory the way assets/splash.txt packs it
         packed = _ba.pack_splash(_ba.parse_splash(ROOT / "assets" / "splash.txt"))
         loaded = g.mem(L["splash"], 7168)
@@ -917,6 +932,47 @@ class DeathAndLives(Base):
         self.assertEqual(g.mem(g.pm0, 256), bytes(256), "no player on the game over screen")
         self.assertEqual(g.mem(g.pm0 - 0x100, 256), bytes(256), "and no missiles")
 
+    def test_the_game_over_card_is_platform_tiles_round_the_edge_in_the_playfields_rainbow(self) -> None:
+        g = self.g
+        g.poke("lives", 1)
+        self.kill()
+        g.run(DIE_FRAMES)
+        self.assertEqual(g.mode, OVER)
+        raw = g.mem(g.screen_addr, 1024)
+        at = lambda r, c: raw[r * COLS + c]
+        platform = TILE["PLATFORM"]
+        depth = lambda r, c: min(r, 23 - r, c, 39 - c)
+        cells = [(r, c) for r in range(24) for c in range(COLS)]
+        edge = [at(r, c) for r, c in cells if depth(r, c) == 0]
+        self.assertGreater(edge.count(platform), len(edge) * 0.7, "the edge is nearly solid")
+        self.assertLess(edge.count(platform), len(edge), "... but not quite: a little random")
+        deeper = [at(r, c) for r, c in cells if 0 < depth(r, c) < 5]
+        self.assertGreater(deeper.count(platform), len(deeper) * 0.15, "and thins out inwards")
+        self.assertLess(deeper.count(platform), len(deeper) * 0.7)
+        self.assertEqual({at(r, c) & 127 for r, c in cells if depth(r, c) >= 5} - set(range(16, 62)) - {0, TILE["BOOM"]}, set(),
+                         "the middle is open: only the labels and the two explosions")
+        self.assertEqual((at(7, 11), at(7, 27)), (TILE["BOOM"], TILE["BOOM"]), "the bang either side of the heading")
+        # the rainbow: a hue a row, as on the playfield (row 0 is the score row's own colours)
+        hues = g.bss("pal0", 24)
+        self.assertGreaterEqual(len(set(hues[1:])), 7)
+        self.assertEqual(g.bss("pal3", 24)[7], 0x4A, "a red heading")
+        self.assertNotEqual(hues[2], hues[3])
+        # ... and the labels are not touched by it
+        self.assertIn("game over", self.row(7))
+        self.assertIn("HI-SCORE", self.row(12))
+
+    def test_the_scatter_is_different_each_time(self) -> None:
+        g = self.g
+        boards = []
+        for _ in range(2):
+            self.setUp()
+            g = self.g
+            g.poke("lives", 1)
+            self.kill()
+            g.run(DIE_FRAMES)
+            boards.append(g.mem(g.screen_addr, 1024)[:COLS * 3])
+        self.assertNotEqual(boards[0], boards[1])
+
     def test_game_over_shows_and_records_the_score_earned(self) -> None:
         g = self.g
         self.walk_to(14 * 4 - 2)  # 10 points
@@ -973,7 +1029,7 @@ class DeathAndLives(Base):
         seen = set()
         for _ in range(30):
             g.idle(2)
-            seen.add(self.inner(18))
+            seen.add(self.row(18)[5:-5].strip())  # the open middle (the platform tiles scatter five deep)
         self.assertEqual(seen, {"", "PRESS FIRE"})
         g.step(FIRE)
         g.idle()
