@@ -63,14 +63,16 @@ async function call(path, method = 'GET', body = null) {
     res = null; // the server is not there
   }
   if (res && res.ok) return res.json();
-  if (!res && method === 'GET') {
+  // No server: the request failed outright (opened from a file, or a dead port), or the host answered 404 because it has no
+  // /api/ at all (GitHub Pages does: a 404 page, not a refused connection).
+  if ((!res || res.status === 404) && method === 'GET') {
     const file = await fetch(new URL(`data/${path}.json`, import.meta.url)).catch(() => null);
     if (file && file.ok) {
       staticCopy = true;
       return file.json();
     }
   }
-  if (!res) {
+  if (!res || (staticCopy && (res.status === 404 || res.status === 405))) {
     throw new Error(method === 'GET'
       ? 'the editor server is not running'
       : 'This is the published copy. Saving, checks and the emulator only work in the local editor (task editor).');
