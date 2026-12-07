@@ -592,6 +592,9 @@ async function boot() {
     $('fatal').textContent = `Cannot reach the editor server (${e.message}). Start it with:  task editor`;
     return;
   }
+  // The local editor server is the only place this saves. The published copy has no /api/, and the hosted one says so.
+  const tiles = await fetch('/api/tiles').then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  $('public-note').hidden = !!tiles && !tiles.hosted;
   S.template = api.text;
   S.path = api.path;
   try {

@@ -2085,6 +2085,7 @@ async function boot() {
     S.levels = [];
     S.server = false;
   }
+  $('public-note').hidden = S.server && !S.hosted; // only the local editor server can save sprites or build a cartridge
   const avail = window.innerWidth - 520;
   S.zoom = Math.max(2, Math.min(4, Math.floor(avail / 320)));
   $('zoom').value = String(S.zoom);

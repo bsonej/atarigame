@@ -95,6 +95,9 @@ a.button { text-decoration: none; display: inline-block; }
 .sprites-page .opts { margin: 6px 0; }
 .help.tight { margin: 0 0 8px; }
 .help.bad { color: var(--bad); }
+#public-note { align-self: stretch; max-width: 64em; margin: 6px 0 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px; line-height: 1.45; }
+#public-note b { color: var(--text); }
+#public-note a { color: var(--accent); }
 #number { width: 6ch; }
 .previews { display: flex; gap: 16px; align-items: flex-end; }
 .previews figure { margin: 0; text-align: center; }
