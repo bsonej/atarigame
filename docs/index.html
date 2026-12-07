@@ -35,8 +35,9 @@
   <main>
     <aside id="palette-box">
       <div id="palette"></div>
-      <p class="help">Drag a part onto the board, or click it and then click or drag on the board.
-        <b>Shift+drag</b> fills a rectangle, the <b>right button</b> erases. Row 0 is the score display.</p>
+      <p class="help">Drag a tile anywhere in its group. Tiles it meets slide aside and leave a gap around it. Drag one onto the board to paint, or click it and then click or drag on the board.
+        <b>Shift+drag</b> fills a rectangle, the <b>right button</b> erases. Drag the pane's right edge to give the tiles more room. Row 0 is the score display.</p>
+      <div id="palette-resize" title="Drag to resize the palette"></div>
     </aside>
 
     <section id="stage">
@@ -53,6 +54,14 @@
         <input id="title" type="text" maxlength="40" placeholder="Assembly Line">
       </label>
       <div class="row">
+        <label class="field">Level number
+          <input id="number" type="text" inputmode="decimal" size="6" maxlength="6" spellcheck="false" placeholder="6"
+            title="Levels are played from the lowest number to the highest, on the disk and the cartridge. 0 to 999.99: 2.5 comes between 2 and 3.">
+        </label>
+        <label class="check"><input id="cart" type="checkbox"> In cartridge</label>
+      </div>
+      <p id="cart-status" class="help tight"></p>
+      <div class="row">
         <button id="save" class="primary" title="Write assets/levels/&lt;name&gt;.txt (Cmd/Ctrl+S)">Save to game</button>
         <button id="run" title="Save, build the game and open it in the emulator on this level">Run in emulator</button>
       </div>
@@ -61,6 +70,10 @@
         <label class="button" title="Load a level file from disk">Import<input id="import" type="file" accept=".txt" hidden></label>
         <span id="dirty" hidden title="Changes not saved to the game yet">unsaved</span>
       </div>
+
+      <h2>Make a disk</h2>
+      <p class="help tight">Download a disk image (.atr) of the game with the levels you pick. It works in this page, with no server.</p>
+      <div class="row"><button id="disk-open">Make a disk...</button></div>
 
       <h2>Checks</h2>
       <p id="summary"></p>
@@ -76,6 +89,23 @@
       </p>
     </aside>
   </main>
+
+  <dialog id="disk-dialog">
+    <h3>Make a disk</h3>
+    <p class="help tight">Pick the levels the disk has. They are played from the lowest level number to the highest. The disk boots on its own
+      (no DOS on it) in an Atari XL/XE or an emulator such as atari800 (<code>atari800 -xl -nobasic game.atr</code>).</p>
+    <div id="disk-levels"></div>
+    <div class="row">
+      <button id="disk-all">All that fit</button>
+      <button id="disk-none">None</button>
+      <button id="disk-cart" title="The levels marked In cartridge">Cartridge levels</button>
+    </div>
+    <p id="disk-status" class="help tight"></p>
+    <div class="row">
+      <button id="disk-make" class="primary">Download disk (.atr)</button>
+      <button id="disk-close">Close</button>
+    </div>
+  </dialog>
 
   <div id="toast"></div>
   <script type="module" src="editor.mjs"></script>

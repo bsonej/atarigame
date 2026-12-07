@@ -1,4 +1,6 @@
 # Level 6: Boogie Nights. 40 columns x 24 rows. Row 0 is reserved for the score display.
+#! number: 6
+#! cart: yes
 # Characters are defined in assets/tiles.txt (see the table in README.md). p = a peg (one per block)
 ........................................
 ........................................

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -24,11 +25,21 @@ import editor_server  # noqa: E402
 LEVEL1 = (ROOT / "assets" / "levels" / "level1.txt").read_text()
 
 
+def numbered(text: str, number, cart: str | None = None) -> str:
+    """The level text with its '#! number:' (and '#! cart:') changed."""
+    text = re.sub(r"^#! number:.*$", f"#! number: {number}", text, flags=re.M)
+    return re.sub(r"^#! cart:.*$", f"#! cart: {cart}", text, flags=re.M) if cart else text
+
+
+LEVEL6 = numbered(LEVEL1, 6)   # level1's map as a sixth level
+
+
 class ServerCase(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
         shutil.copytree(ROOT / "assets", self.tmp / "assets")
+        (self.tmp / "assets" / "levels" / "level6.txt").unlink()   # these tests start from five levels, so that level6 is free to be saved
         (self.tmp / "web").mkdir()
         (self.tmp / "web" / "index.html").write_text("<!doctype html><title>x</title>")
         (self.tmp / "secret.txt").write_text("not for the web")
@@ -81,14 +92,38 @@ class Reading(ServerCase):
         for t in api["tiles"]:
             self.assertEqual(len(t["rows"]), 8)
 
-    def test_levels_come_in_the_order_the_game_plays_them(self) -> None:
-        (self.levels_dir() / "level10.txt").write_text(LEVEL1)
+    def test_levels_come_in_the_order_the_game_plays_them_by_level_number(self) -> None:
+        (self.levels_dir() / "level10.txt").write_text(numbered(LEVEL1, 2.5, "no"))   # between level2 and level3
         status, levels = self.req("GET", "/api/levels")
         self.assertEqual(status, 200)
         names = [lv["name"] for lv in levels]
-        self.assertEqual(names, ["level1", "level2", "level3", "level4", "level5", "level10"])
+        self.assertEqual(names, ["level1", "level2", "level10", "level3", "level4", "level5"])
         self.assertEqual([lv["index"] for lv in levels], [1, 2, 3, 4, 5, 6])
-        self.assertEqual(levels[3]["title"], "Assembly Line")
+        self.assertEqual([lv["number"] for lv in levels], [1, 2, 2.5, 3, 4, 5])
+        self.assertEqual(levels[4]["title"], "Assembly Line")
+
+    def test_a_level_lists_its_cartridge_flag_and_its_size(self) -> None:
+        (self.levels_dir() / "level10.txt").write_text(numbered(LEVEL1, 10, "no"))
+        _, levels = self.req("GET", "/api/levels")
+        by_name = {lv["name"]: lv for lv in levels}
+        self.assertTrue(by_name["level1"]["cart"])
+        self.assertFalse(by_name["level10"]["cart"])
+        self.assertEqual(by_name["level1"]["size"], by_name["level10"]["size"])
+        self.assertGreater(by_name["level1"]["size"], 100)
+
+    def test_a_level_without_a_number_takes_the_one_in_its_name_and_is_left_out_of_the_cartridge(self) -> None:
+        plain = re.sub(r"^#! .*\n", "", LEVEL1, flags=re.M)
+        (self.levels_dir() / "level12.txt").write_text(plain)
+        (self.levels_dir() / "last.txt").write_text(plain)
+        _, levels = self.req("GET", "/api/levels")
+        by_name = {lv["name"]: lv for lv in levels}
+        self.assertEqual((by_name["level12"]["number"], by_name["level12"]["cart"]), (12, False))
+        self.assertEqual((by_name["last"]["number"], by_name["last"]["cart"]), (999, False))
+        self.assertEqual([lv["name"] for lv in levels][-2:], ["level12", "last"])
+
+    def test_the_cartridge_limits_are_given_with_the_tiles(self) -> None:
+        _, api = self.req("GET", "/api/tiles")
+        self.assertEqual(api["cart"], {"bankSize": 8192, "banks": 10, "maxLevels": editor_server.ba.CART_MAX_LEVELS})
 
     def test_a_level_can_be_read(self) -> None:
         status, res = self.req("GET", "/api/level/level4")
@@ -110,17 +145,59 @@ class Reading(ServerCase):
 
 class Saving(ServerCase):
     def test_a_good_level_is_written_where_the_game_reads_it(self) -> None:
-        status, res = self.req("PUT", "/api/level/level6", {"text": LEVEL1})
+        status, res = self.req("PUT", "/api/level/level6", {"text": LEVEL6})
         self.assertEqual(status, 200, res)
         self.assertEqual((res["name"], res["index"], res["path"]), ("level6", 6, "assets/levels/level6.txt"))
-        self.assertEqual((self.levels_dir() / "level6.txt").read_text(), LEVEL1)
+        self.assertEqual((self.levels_dir() / "level6.txt").read_text(), LEVEL6)
         self.assertEqual([p.name for p in self.levels_dir().glob(".editor-*")], [], "no temporary files are left")
-        self.assertEqual(self.req("GET", "/api/level/level6")[1]["text"], LEVEL1)
+        self.assertEqual(self.req("GET", "/api/level/level6")[1]["text"], LEVEL6)
+
+    def test_two_levels_cannot_share_a_number(self) -> None:
+        status, res = self.req("PUT", "/api/level/level6", {"text": numbered(LEVEL1, 3)})
+        self.assertEqual(status, 400)
+        self.assertIn("level3 is already level number 3", res["error"])
+        self.assertFalse((self.levels_dir() / "level6.txt").exists())
+
+    def test_a_level_can_be_saved_again_under_its_own_number(self) -> None:
+        self.assertEqual(self.req("PUT", "/api/level/level3", {"text": (self.levels_dir() / "level3.txt").read_text()})[0], 200)
+
+    def test_a_new_number_changes_the_levels_place_and_its_index(self) -> None:
+        status, res = self.req("PUT", "/api/level/level6", {"text": numbered(LEVEL1, 0.5, "yes")})
+        self.assertEqual((status, res["index"]), (200, 1))
+        self.assertEqual([lv["name"] for lv in self.req("GET", "/api/levels")[1]][:2], ["level6", "level1"])
+
+    def test_a_bad_number_or_flag_is_refused(self) -> None:
+        for what, text in {
+            "word": numbered(LEVEL1, "three"),
+            "too big": numbered(LEVEL1, 1000),
+            "decimals": numbered(LEVEL1, "1.234"),
+            "negative": numbered(LEVEL1, "-1"),
+            "flag": numbered(LEVEL1, 6, "maybe"),
+        }.items():
+            with self.subTest(what):
+                status, res = self.req("PUT", "/api/level/level6", {"text": text})
+                self.assertEqual(status, 400, res)
+        self.assertFalse((self.levels_dir() / "level6.txt").exists())
+
+    def test_a_level_that_would_overflow_the_cartridge_cannot_be_marked_for_it(self) -> None:
+        with mock.patch.object(editor_server.ba, "CART_MAX_LEVELS", 5):
+            status, res = self.req("PUT", "/api/level/level7", {"text": numbered(LEVEL1, 7, "yes")})
+            self.assertEqual(status, 400)
+            self.assertIn("cannot go in the cartridge", res["error"])
+            self.assertFalse((self.levels_dir() / "level7.txt").exists())
+            self.assertEqual(self.req("PUT", "/api/level/level7", {"text": numbered(LEVEL1, 7, "no")})[0], 200)   # the disk still has it
+            self.assertEqual(self.req("PUT", "/api/level/level3", {"text": (self.levels_dir() / "level3.txt").read_text()})[0], 200)   # one already in is no problem
+
+    def test_a_level_too_big_for_the_banks_left_cannot_be_marked_for_the_cartridge(self) -> None:
+        with mock.patch.object(editor_server.ba, "CART_LEVEL_BANKS", 1), mock.patch.object(editor_server.ba, "CART_BANK_SIZE", 2000):
+            status, res = self.req("PUT", "/api/level/level7", {"text": numbered(LEVEL1, 7, "yes")})
+            self.assertEqual(status, 400)
+            self.assertIn("level banks", res["error"])
 
     def test_saved_files_are_readable_like_the_others(self) -> None:
         import stat
 
-        self.req("PUT", "/api/level/level6", {"text": LEVEL1})
+        self.req("PUT", "/api/level/level6", {"text": LEVEL6})
         self.req("PUT", "/api/level/level1", {"text": LEVEL1})
         for name in ("level6", "level1"):
             mode = stat.S_IMODE((self.levels_dir() / f"{name}.txt").stat().st_mode)
@@ -129,8 +206,8 @@ class Saving(ServerCase):
     def test_a_saved_level_builds_into_the_game(self) -> None:
         import build_assets as ba
 
-        text = (ROOT / "assets/levels/level5.txt").read_text()
-        self.req("PUT", "/api/level/level6", {"text": text})
+        text = numbered((ROOT / "assets/levels/level5.txt").read_text(), 6)
+        self.assertEqual(self.req("PUT", "/api/level/level6", {"text": text})[0], 200)
         out = self.tmp / "gen"
         ba.build(self.tmp, out)
         self.assertIn("LEVEL_COUNT = 6", (out / "levels.inc").read_text())
@@ -165,14 +242,14 @@ class Saving(ServerCase):
         self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["assets", "secret.txt", "web"])
 
     def test_a_save_that_is_not_the_editors_is_refused(self) -> None:
-        body = {"text": LEVEL1}
+        body = {"text": LEVEL6}
         self.assertEqual(self.req("PUT", "/api/level/level6", body, editor=False)[0], 403, "no X-Editor header")
         self.assertEqual(self.req("PUT", "/api/level/level6", body, headers={"Origin": "http://evil.example"})[0], 403)
         self.assertEqual(self.req("PUT", "/api/level/level6", body, headers={"Host": "evil.example"})[0], 403, "DNS rebinding")
         self.assertFalse((self.levels_dir() / "level6.txt").exists())
 
     def test_a_same_origin_page_may_save(self) -> None:
-        status, _ = self.req("PUT", "/api/level/level6", {"text": LEVEL1}, headers={"Origin": f"http://localhost:{self.port}"})
+        status, _ = self.req("PUT", "/api/level/level6", {"text": LEVEL6}, headers={"Origin": f"http://localhost:{self.port}"})
         self.assertEqual(status, 200)
 
     def test_bodies_must_be_small_json_objects(self) -> None:
@@ -182,7 +259,7 @@ class Saving(ServerCase):
         self.assertEqual(self.req("PUT", "/api/level/level6", {"text": 5})[0], 400)
 
     def test_a_missing_final_newline_is_added(self) -> None:
-        self.req("PUT", "/api/level/level6", {"text": LEVEL1.rstrip("\n")})
+        self.req("PUT", "/api/level/level6", {"text": LEVEL6.rstrip("\n")})
         self.assertTrue((self.levels_dir() / "level6.txt").read_text().endswith("\n"))
 
 
@@ -375,6 +452,14 @@ class Checking(ServerCase):
     def test_a_good_level_has_no_problems(self) -> None:
         status, res = self.req("POST", "/api/check", {"text": LEVEL1})
         self.assertEqual((status, res), (200, {"errors": [], "problems": []}))
+
+    def test_a_named_check_also_looks_at_the_number_and_the_cartridge(self) -> None:
+        status, res = self.req("POST", "/api/check", {"text": numbered(LEVEL1, 3), "name": "level6"})
+        self.assertEqual(status, 200)
+        self.assertIn("level3 is already level number 3", res["errors"][0])
+        self.assertEqual(self.req("POST", "/api/check", {"text": numbered(LEVEL1, 3), "name": "level3"})[1]["errors"], [])
+        self.assertEqual(self.req("POST", "/api/check", {"text": numbered(LEVEL1, 6), "name": "level6"})[1]["errors"], [])
+        self.assertEqual(self.req("POST", "/api/check", {"text": LEVEL1, "name": "../x"})[0], 400)
 
     def test_a_level_the_game_would_refuse_comes_back_as_an_error(self) -> None:
         status, res = self.req("POST", "/api/check", {"text": LEVEL1.replace("@", ".")})

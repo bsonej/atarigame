@@ -22,7 +22,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 # The test build to run: the .xex by default. ATARI_IMAGE=build/atarigame-cart-test.car and ATARI_LABELS=build/cart-test/game.lbl
-# (see `task build-cart-test`) runs the cartridge instead, so the same tests can be run against it.
+# (see `task build-cart-test`) runs the cartridge instead, and ATARI_IMAGE=build/atarigame-disk-test.atr with ATARI_LABELS=
+# build/disk-test/atarigame.lbl (`task build-disk-test`) boots the disk, so the same tests can be run against them.
 XEX = Path(os.environ.get("ATARI_IMAGE", ROOT / "build" / "atarigame-test.xex"))
 LABELS = Path(os.environ.get("ATARI_LABELS", ROOT / "build" / "test" / "atarigame.lbl"))
 
@@ -58,7 +59,10 @@ class Game:
     def __init__(self, xex: Path = XEX, labels: Path = LABELS, turbo: bool = True) -> None:
         self.labels = read_labels(labels)
         env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
-        cmd = ["atari800", "-xl", "-nobasic", "-nosound", "-cart" if str(xex).endswith((".car", ".rom")) else "-run", str(xex), "-monitor"]
+        kind = str(xex).lower()
+        # a .car/.rom is a cartridge, an .atr is a disk (the OS boots it, so the loader on it runs too), anything else a .xex
+        image = ["-cart", str(xex)] if kind.endswith((".car", ".rom")) else [str(xex)] if kind.endswith(".atr") else ["-run", str(xex)]
+        cmd = ["atari800", "-xl", "-nobasic", "-nosound", *image, "-monitor"]
         if turbo:
             cmd.insert(1, "-turbo")
         self.proc = subprocess.Popen(

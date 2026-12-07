@@ -236,3 +236,185 @@ export function sceneFor(item) {
     default: return row(name, SCENE_W).map(([c, , n]) => [c, 1, n]);
   }
 }
+
+/**
+ * Lay tiles out in a pane `width` pixels wide. `pin`, when passed, is one of `tiles` and keeps the
+ * position it was given (only clamped so it stays inside the pane). The others, in array order, take
+ * the first free spot that does not overlap it or each other. Mutates every tile's x and y.
+ * Returns the height the pane needs.
+ */
+export function packAround(width, tiles, pin, gap = 6) {
+  const placed = [];
+  if (pin) {
+    pin.x = Math.min(Math.max(0, pin.x), Math.max(0, width - pin.w));
+    pin.y = Math.max(0, pin.y);
+    placed.push(pin);
+  }
+  for (const tile of tiles) {
+    if (tile === pin) continue;
+    const spot = firstFreeSpot(Math.max(width, tile.w), tile.w, tile.h, placed, gap);
+    tile.x = spot.x;
+    tile.y = spot.y;
+    placed.push(tile);
+  }
+  return placed.reduce((max, tile) => Math.max(max, tile.y + tile.h), 0);
+}
+
+function firstFreeSpot(width, w, h, placed, gap) {
+  const ys = [0];
+  for (const tile of placed) {
+    ys.push(tile.y);
+    ys.push(tile.y + tile.h + gap);
+  }
+  ys.sort((a, b) => a - b);
+  let previous = -1;
+  for (const y of ys) {
+    if (y - previous < 0.5) continue;
+    previous = y;
+    let x = 0;
+    for (let guard = 0; guard < 40 && x <= width - w; guard++) {
+      const hit = placed.find((tile) => overlaps(x, y, w, h, tile, gap));
+      if (!hit) return { x, y };
+      const next = hit.x + hit.w + gap;
+      x = next > x ? next : x + gap;
+    }
+  }
+  return { x: 0, y: placed.reduce((max, tile) => Math.max(max, tile.y + tile.h + gap), 0) };
+}
+
+function overlaps(x, y, w, h, tile, gap) {
+  return x < tile.x + tile.w + gap && x + w + gap > tile.x && y < tile.y + tile.h + gap && y + h + gap > tile.y;
+}
+
+/**
+ * Open a gap around `focus` without lining anyone up in rows.
+ * Tiles keep the positions they already have. Only `focus` and the tiles it crowds
+ * (and the tiles those then crowd) move, just enough to leave `gap` pixels between
+ * them. When `hold` is false, `focus` shares that move and then sits in the space
+ * between its nearest neighbours on each side. Returns the height the pane needs.
+ */
+export function makeRoom(width, tiles, focus, gap = 8, hold = false) {
+  if (focus) {
+    focus.x = Math.min(Math.max(0, focus.x), Math.max(0, width - focus.w));
+    focus.y = Math.max(0, focus.y);
+  }
+  const active = new Set(focus ? [focus] : tiles);
+  for (let pass = 0; pass < 24; pass++) {
+    let moved = false;
+    for (let i = 0; i < tiles.length; i++) {
+      for (let j = i + 1; j < tiles.length; j++) {
+        const a = tiles[i];
+        const b = tiles[j];
+        if (!active.has(a) && !active.has(b)) continue;
+        if (!crowded(a, b, gap)) continue;
+        active.add(a);
+        active.add(b);
+        if (separatePair(a, b, gap, focus)) moved = true;
+      }
+    }
+    for (const tile of tiles) clampTile(tile, width);
+    if (focus && hold) {
+      focus.x = Math.min(Math.max(0, focus.x), Math.max(0, width - focus.w));
+      focus.y = Math.max(0, focus.y);
+    }
+    if (!moved) break;
+  }
+  // Neighbours that are already against the pane cannot give any more ground, so the moved tile
+  // takes the rest of the gap instead of staying on top of them.
+  if (focus) {
+    for (let pass = 0; pass < 8; pass++) {
+      let moved = false;
+      for (const other of tiles) {
+        if (other === focus || !crowded(focus, other, gap)) continue;
+        if (separatePair(focus, other, gap, other)) moved = true;
+      }
+      clampTile(focus, width);
+      if (!moved) break;
+    }
+  }
+  if (focus && !hold) {
+    const droppedX = focus.x;
+    const droppedY = focus.y;
+    spaceEvenly(focus, tiles, gap);
+    // A small settle into the gap. Never walk the tile across the pane to force a row.
+    focus.x = Math.min(droppedX + gap, Math.max(droppedX - gap, focus.x));
+    focus.y = Math.min(droppedY + gap, Math.max(droppedY - gap, focus.y));
+  }
+  if (focus) clampTile(focus, width);
+  return tiles.reduce((max, tile) => Math.max(max, tile.y + tile.h), 0);
+}
+
+function crowded(a, b, gap) {
+  const overlapX = (a.w + b.w) / 2 + gap - Math.abs((a.x + a.w / 2) - (b.x + b.w / 2));
+  const overlapY = (a.h + b.h) / 2 + gap - Math.abs((a.y + a.h / 2) - (b.y + b.h / 2));
+  return overlapX > 0.5 && overlapY > 0.5;
+}
+
+function separatePair(a, b, gap, fixed) {
+  const dx = (a.x + a.w / 2) - (b.x + b.w / 2);
+  const dy = (a.y + a.h / 2) - (b.y + b.h / 2);
+  const overlapX = (a.w + b.w) / 2 + gap - Math.abs(dx);
+  const overlapY = (a.h + b.h) / 2 + gap - Math.abs(dy);
+  // Still within reach on both axes: slide apart diagonally so the gap is left, right, above, and below,
+  // rather than shoving one tile straight into the next row or column.
+  if (overlapX <= 0.5 || overlapY <= 0.5) return false;
+  const signX = Math.sign(dx) || (a === fixed ? -1 : 1);
+  const signY = Math.sign(dy) || (a === fixed ? -1 : 1);
+  const shareA = b === fixed ? 1 : a === fixed ? 0 : 0.5;
+  const shareB = a === fixed ? 1 : b === fixed ? 0 : 0.5;
+  a.x += signX * overlapX * shareA;
+  b.x -= signX * overlapX * shareB;
+  a.y += signY * overlapY * shareA;
+  b.y -= signY * overlapY * shareB;
+  return true;
+}
+
+function clampTile(tile, width) {
+  tile.x = Math.min(Math.max(0, tile.x), Math.max(0, width - tile.w));
+  tile.y = Math.max(0, tile.y);
+}
+
+/** Sit `tile` a gap away from the nearest neighbour on each side, without pulling it toward far ones. */
+function spaceEvenly(tile, tiles, gap) {
+  const side = nearestSides(tile, tiles);
+  tile.x = spaced(tile.x, tile.w, side.left, side.right, gap);
+  tile.y = spaced(tile.y, tile.h, side.up, side.down, gap);
+}
+
+function spaced(pos, size, before, after, gap) {
+  if (before != null && after != null) {
+    const room = after - before;
+    if (room >= size + 2 * gap) {
+      const lo = before + gap;
+      const hi = after - gap - size;
+      return Math.min(hi, Math.max(lo, pos));
+    }
+    return before + (room - size) / 2;
+  }
+  if (before != null && pos < before + gap) return before + gap;
+  if (after != null && pos + size > after - gap) return after - gap - size;
+  return pos;
+}
+
+function nearestSides(tile, tiles) {
+  let left = null;
+  let right = null;
+  let up = null;
+  let down = null;
+  for (const other of tiles) {
+    if (other === tile) continue;
+    const beside = tile.y < other.y + other.h && other.y < tile.y + tile.h;
+    const stacked = tile.x < other.x + other.w && other.x < tile.x + tile.w;
+    if (beside) {
+      const edge = other.x + other.w;
+      if (edge <= tile.x + tile.w / 2 && (left == null || edge > left)) left = edge;
+      if (other.x >= tile.x + tile.w / 2 && (right == null || other.x < right)) right = other.x;
+    }
+    if (stacked) {
+      const edge = other.y + other.h;
+      if (edge <= tile.y + tile.h / 2 && (up == null || edge > up)) up = edge;
+      if (other.y >= tile.y + tile.h / 2 && (down == null || other.y < down)) down = other.y;
+    }
+  }
+  return { left, right, up, down };
+}

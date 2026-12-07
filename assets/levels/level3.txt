@@ -1,4 +1,6 @@
 # Level 3. 40 columns x 24 rows. Row 0 is reserved for the score display.
+#! number: 3
+#! cart: yes
 # .=empty  #=platform  W=wall  H=ladder  *=item  ^=spikes  D=exit door  @=player start (top tile of the player, who is 2 tall)
 ........................................
 W......................................W

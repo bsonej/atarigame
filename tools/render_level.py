@@ -55,8 +55,8 @@ def render(level: Path, out: Path, scale: int = 6, root: Path = ROOT, level_inde
     lv = ba.parse_level(level, chars, solid, ba.cap_families(tiles), dots=ba.dot_families(tiles), door=ba.door_bytes(tiles),
                          twins=ba.twin_families(tiles), teleport=ba.teleport_bytes(tiles))
     if level_index is None:  # its place among the shipped levels
-        names = sorted((root / "assets" / "levels").glob("*.txt"), key=ba.natural_key)
-        level_index = next((i for i, n in enumerate(names) if n.stem == level.stem), 0)
+        names = [lv["name"] for lv in ba.load_levels(root / "assets", tiles)]   # the game's order: by level number
+        level_index = names.index(level.stem) if level.stem in names else 0
     by_byte = {t["byte"]: dict(t) for t in tiles}
     for name in ("SLIDE_R", "SLIDE_L"):  # the chutes' thread, turned to this moment
         twin = next((t for t in tiles if t["name"] == f"{name}_B"), None)

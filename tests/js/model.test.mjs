@@ -3,8 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
-import { applyCaps, applyTwins, parseLevelText, compileLevel, serializeLevel, titleOf, blankRows, COLS, ROWS, bladeRuns, bladeDelays, slideRuns } from '../../web/model.mjs';
-import { GROUPS, STAMPS, offeredTiles, trampolineSpan, absorbTrampolines, isTrampolinePiece, bladeSpan, isBladePiece } from '../../web/palette.js';
+import { applyCaps, applyTwins, parseLevelText, compileLevel, serializeLevel, titleOf, blankRows, COLS, ROWS, bladeRuns, bladeDelays, slideRuns, levelMeta, defaultNumber, compareLevels, levelSize, cartPack, cartStatus } from '../../web/model.mjs';
+import { execFileSync } from 'node:child_process';
+import { GROUPS, STAMPS, offeredTiles, trampolineSpan, absorbTrampolines, isTrampolinePiece, bladeSpan, isBladePiece, packAround, makeRoom } from '../../web/palette.js';
 import { Atlas, chuteFrame } from '../../web/render.js';
 import { api, tables, ROOT, room } from './helpers.mjs';
 
@@ -263,6 +264,44 @@ test('a blade hazard is one piece of 7, and a middle digit is its delay after th
   assert.equal(bladeRuns(['B2BBBBB' + '.'.repeat(33)]).problems.length, 1, 'the digit goes in the middle');
 });
 
+test('moving a palette tile pushes neighbours aside instead of reflowing into rows', () => {
+  const left = { x: 0, y: 0, w: 40, h: 40 };
+  const right = { x: 100, y: 4, w: 40, h: 40 };
+  const below = { x: 8, y: 120, w: 40, h: 40 };
+  const moved = { x: 20, y: 8, w: 40, h: 40 };
+  const height = makeRoom(400, [left, right, below, moved], moved, 8, false);
+  const gap = (a, b) => {
+    const dx = Math.abs((a.x + a.w / 2) - (b.x + b.w / 2));
+    const dy = Math.abs((a.y + a.h / 2) - (b.y + b.h / 2));
+    const overlapX = (a.w + b.w) / 2 + 8 - dx;
+    const overlapY = (a.h + b.h) / 2 + 8 - dy;
+    return overlapX > 0.5 && overlapY > 0.5;
+  };
+  assert.equal(gap(moved, left), false);
+  assert.equal(gap(moved, right), false);
+  assert.equal(gap(below, moved), false);
+  assert.ok(Math.abs(below.x - 8) < 1 && Math.abs(below.y - 120) < 1, 'a tile out of the way stays put');
+  assert.ok(Math.abs(right.y - 4) < 30, 'the tile beside it is not packed onto a new row');
+  assert.ok(moved.x !== 0 || moved.y !== 0);
+  assert.ok(height >= moved.y + moved.h);
+});
+
+test('a palette tile stays where it is put and the others pack around that spot', () => {
+  const row = [{ w: 40, h: 20 }, { w: 40, h: 20 }, { w: 40, h: 20 }];
+  packAround(200, row, null, 6);
+  assert.deepEqual(row.map((t) => [t.x, t.y]), [[0, 0], [46, 0], [92, 0]]);
+  const tiles = [{ w: 50, h: 40 }, { w: 50, h: 40 }];
+  const pin = { w: 50, h: 40, x: 20, y: 8 };
+  const height = packAround(200, [...tiles, pin], pin, 6);
+  assert.deepEqual([pin.x, pin.y], [20, 8]);
+  for (const tile of tiles) {
+    const hit = tile.x < pin.x + pin.w + 6 && tile.x + tile.w + 6 > pin.x && tile.y < pin.y + pin.h + 6 && tile.y + tile.h + 6 > pin.y;
+    assert.equal(hit, false);
+  }
+  assert.ok(height >= pin.y + pin.h);
+  assert.ok(tiles.some((tile) => tile.x !== 0 || tile.y !== 0));
+});
+
 test('the palette offers the chutes and the ready-made runs, and not the twins', () => {
   const offered = offeredTiles();
   assert.ok(offered.has('SLIDE_R') && offered.has('SLIDE_L'));
@@ -332,4 +371,74 @@ test('a line of the same sliding platform is one run, and the map shows ordinary
   assert.equal(tables.canon[compiled.map[10 * 40 + 4]], T.BRICK);
   assert.equal(tables.canon[compiled.map[8 * 40 + 20]], T.BRICK);
   assert.notEqual(compiled.map[10 * 40 + 4], T.WALL);
+});
+
+// ---- level numbers and the cartridge flag ----
+
+test('a level header can carry its number and its cartridge flag, and they survive a save', () => {
+  const rows = blankRows();
+  const text = serializeLevel(rows, 'level4', 'Assembly Line', { number: 2.5, cart: true });
+  assert.match(text, /^# Level 4: Assembly Line\. .*\n#! number: 2\.5\n#! cart: yes\n# Characters/);
+  const parsed = parseLevelText(text);
+  assert.deepEqual(parsed.rows, rows);
+  assert.equal(titleOf(parsed.header), 'Assembly Line');
+  assert.deepEqual(levelMeta(parsed.header, 'level4'), { number: 2.5, cart: true, numbered: true, errors: [] });
+  assert.match(serializeLevel(rows, 'level4', '', { number: 7, cart: false }), /#! number: 7\n#! cart: no\n/);
+  assert.doesNotMatch(serializeLevel(rows, 'level4', ''), /#!/, 'without meta the header is as it was');
+});
+
+test('a level without a number takes the last number in its name, and one without a flag is left out of the cartridge', () => {
+  assert.deepEqual(levelMeta([], 'level12'), { number: 12, cart: false, numbered: false, errors: [] });
+  assert.equal(defaultNumber('boss'), 999);
+  assert.equal(defaultNumber('level2_v3'), 3);
+  assert.equal(defaultNumber('level1234'), 999);
+});
+
+test('a bad number or flag is reported, not guessed at', () => {
+  for (const line of ['#! number: abc', '#! number: 1000', '#! number: 1.234', '#! number: -2', '#! number:', '#! cart: maybe']) {
+    assert.equal(levelMeta([line], 'level1').errors.length, 1, line);
+  }
+  assert.equal(levelMeta(['#! number: 1', '#! number: 2'], 'level1').errors.length, 1);
+  for (const v of ['yes', 'YES', 'true', '1']) assert.equal(levelMeta([`#! cart: ${v}`], 'level1').cart, true, v);
+  for (const v of ['no', 'No', 'false', '0']) assert.equal(levelMeta([`#! cart: ${v}`], 'level1').cart, false, v);
+});
+
+test('levels are ordered by number, then by name', () => {
+  const list = [
+    { name: 'level10', number: 10 }, { name: 'level2', number: 3 }, { name: 'b', number: 3 }, { name: 'a', number: 2.5 }, { name: 'level1', number: 1 },
+  ];
+  assert.deepEqual(list.sort(compareLevels).map((l) => l.name), ['level1', 'a', 'b', 'level2', 'level10']);
+});
+
+test('the size of a level is what the asset tool says', () => {
+  const sizes = JSON.parse(execFileSync('python3', ['-c', `
+import json, sys
+sys.path.insert(0, 'tools')
+import build_assets as ba
+from pathlib import Path
+levels = ba.load_levels(Path('assets'), ba.parse_tiles(Path('assets/tiles.txt')))
+print(json.dumps({lv['name']: [lv['number'], lv['cart'], ba.level_size(lv)] for lv in levels}))`], { cwd: ROOT, encoding: 'utf8' }));
+  assert.ok(Object.keys(sizes).length >= 6);
+  for (const [name, [number, cart, size]] of Object.entries(sizes)) {
+    const text = readFileSync(path.join(ROOT, 'assets/levels', `${name}.txt`), 'utf8');
+    const parsed = parseLevelText(text);
+    const meta = levelMeta(parsed.header, name);
+    assert.equal(meta.number, number, `${name}: number`);
+    assert.equal(meta.cart, cart, `${name}: cart`);
+    assert.equal(levelSize(compileLevel(parsed.rows, tables)), size, `${name}: size`);
+  }
+});
+
+test('the cartridge packs levels the way the asset tool does and says when they do not fit', () => {
+  const limits = { bankSize: 8192, banks: 10, maxLevels: 133 };
+  assert.deepEqual(cartPack([5000, 4000, 3000, 8100, 100], limits).banks, [0, 1, 1, 2, 3]);
+  assert.equal(cartPack(Array(11).fill(8192), limits).ok, false);
+  assert.equal(cartPack([8193], limits).ok, false);
+  assert.equal(cartPack(Array(133).fill(10), limits).ok, true);
+  assert.equal(cartPack(Array(134).fill(10), limits).ok, false);
+  const levels = [{ name: 'a', number: 1, cart: true, size: 3000 }, { name: 'b', number: 2, cart: false, size: 9000 }, { name: 'c', number: 3, cart: true, size: 6000 }];
+  const status = cartStatus(levels, limits);
+  assert.deepEqual([status.count, status.bytes, status.ok, status.bank, status.capacity], [2, 9000, true, 2, 81920]);
+  assert.equal(cartStatus([{ name: 'a', number: 1, cart: true, size: 9000 }], limits).ok, false);
+  assert.equal(cartStatus([{ name: 'a', number: 1, cart: true, size: NaN }], limits).count, 0, 'a level that does not compile is not counted');
 });

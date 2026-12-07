@@ -8,13 +8,15 @@ localhost, and refuses to change anything unless the request carries the editor'
 page cannot save levels through your browser). A level is only written once the game's own asset tool accepts it.
 
     GET  /api/tiles          tile art, map characters, flags and end-cap families (from assets/tiles.txt)
-    GET  /api/levels         the levels the game will play, in order
+    GET  /api/levels         the levels the game will play, in order (by level number): name, title, number, cart flag, size
     GET  /api/level/<name>   one level file
     PUT  /api/level/<name>   save it (validated first)         body {"text": "..."}
-    POST /api/check          validate and reachability-check   body {"text": "..."}
+    POST /api/check          validate and reachability-check   body {"text": "...", "name": "level6"} (the name, if given, is also
+                             checked: its number must be its own, and it must fit the cartridge if it is marked for it)
     POST /api/run            build the game and open it in the emulator on a saved level   body {"name": "..."}
     GET  /api/sprites        Mr. Bubble's frames (assets/sprites.txt): the file's text and each frame's rows
     PUT  /api/sprites        save them (validated like build_assets does)   body {"frames": [{"name": "...", "rows": [...]}]}
+    GET  /api/disk           what "Make a disk" fills in: the program task build-disk left in build/disk/ (template.json, tools/lvpack.py)
     GET  /api/palette        the colours of assets/palette.txt
     PUT  /api/palette        change Mr. Bubble's three colours (validated)   body {"player": 78, "eyes": 14, "ice": 138}
                              (Atari colour bytes: hue * 16 + luminance, luminance even; "ice" is his third colour too)
@@ -116,6 +118,7 @@ class Project:
             "flags": flags,
             "canon": canon,
             "sprites": sprites,
+            "cart": {"bankSize": ba.CART_BANK_SIZE, "banks": ba.CART_LEVEL_BANKS, "maxLevels": ba.CART_MAX_LEVELS},
         }
 
     # -- sprites -------------------------------------------------------------------------------
@@ -195,6 +198,13 @@ class Project:
         return {"ok": True, "path": str(self.sprites_path.relative_to(self.root)), "frames": len(frames)}
 
     # -- palette (Mr. Bubble's three colours) --------------------------------------------------
+    def disk_api(self) -> dict:
+        """The disk template (tools/lvpack.py): the program with no maps in it, the boot sectors, and where the maps go."""
+        path = self.root / "build" / "disk" / "template.json"
+        if not path.exists():
+            raise ApiError(503, "there is no program to make a disk from yet: run `task build-disk` (it writes build/disk/template.json), then reload")
+        return json.loads(path.read_text(encoding="utf-8"))
+
     def palette_api(self) -> dict:
         path = self.root / "assets" / "palette.txt"
         pal = ba.parse_palette(path)
@@ -254,11 +264,31 @@ class Project:
         return sorted(self.levels_dir.glob("*.txt"), key=ba.natural_key)
 
     def levels(self) -> list[dict]:
+        """The levels the game will play, in order: by level number (then by name). Each has its name, title, number, whether the
+        cartridge has it ('cart'), its packed size in bytes ('size', None if the file does not compile) and its place ('index')."""
+        tiles = self.tiles()
+        chars = {t["char"]: t["byte"] for t in tiles if t["char"] is not None}
+        solid = {t["byte"] for t in tiles if t["solid"]}
+        caps, dots, twins = ba.cap_families(tiles), ba.dot_families(tiles), ba.twin_families(tiles)
+        door, tele = ba.door_bytes(tiles), ba.teleport_bytes(tiles)
         out = []
-        for i, p in enumerate(self.level_paths(), 1):
-            first = (p.read_text(encoding="utf-8").splitlines() or [""])[0]
+        for p in self.level_paths():
+            text = p.read_text(encoding="utf-8")
+            first = (text.splitlines() or [""])[0]
             m = re.match(r"#\s*Level\s+\S+:\s*(.+?)\.(\s|$)", first)
-            out.append({"name": p.stem, "title": m.group(1) if m else "", "index": i})
+            try:
+                lv = ba.parse_level(p, chars, solid, caps, text=text, dots=dots, door=door, twins=twins, teleport=tele)
+                number, cart, size = lv["number"], lv["cart"], ba.level_size(lv)
+            except ba.AssetError:  # a broken file is still listed (the editor can open it and say what is wrong)
+                try:
+                    meta = ba.level_meta(text, p.stem)
+                except ba.AssetError:
+                    meta = {"number": ba.default_number(p.stem), "cart": False}
+                number, cart, size = meta["number"], meta["cart"], None
+            out.append({"name": p.stem, "title": m.group(1) if m else "", "number": number, "cart": cart, "size": size})
+        out.sort(key=lambda lv: (lv["number"], ba.name_key(lv["name"])))
+        for i, lv in enumerate(out, 1):
+            lv["index"] = i
         return out
 
     @staticmethod
@@ -273,19 +303,37 @@ class Project:
             raise ApiError(404, f"no level called {name}")
         return path.read_text(encoding="utf-8")
 
-    def validate(self, name: str, text: str) -> list[str]:
-        """Raise ApiError(400) if the asset tool would refuse the level; else the reachability problems."""
+    def validate(self, name: str | None, text: str) -> list[str]:
+        """Raise ApiError(400) if the asset tool would refuse the level; else the reachability problems. With a ``name`` the level's
+        number and cartridge flag are checked against the other levels too (without one it is only a map to look at)."""
+        label = name or "level"
         tiles = self.tiles()
         chars = {t["char"]: t["byte"] for t in tiles if t["char"] is not None}
         solid = {t["byte"] for t in tiles if t["solid"]}
         try:
-            ba.parse_level(Path(f"{name}.txt"), chars, solid, ba.cap_families(tiles), text=text,
-                           dots=ba.dot_families(tiles), door=ba.door_bytes(tiles), twins=ba.twin_families(tiles),
-                           teleport=ba.teleport_bytes(tiles))
+            lv = ba.parse_level(Path(f"{label}.txt"), chars, solid, ba.cap_families(tiles), text=text,
+                                dots=ba.dot_families(tiles), door=ba.door_bytes(tiles), twins=ba.twin_families(tiles),
+                                teleport=ba.teleport_bytes(tiles))
         except ba.AssetError as e:
-            raise ApiError(400, str(e).removeprefix(f"{name}.txt: ")) from None
+            raise ApiError(400, str(e).removeprefix(f"{label}.txt: ")) from None
+        if name:
+            self.check_meta(name, lv)
         rows = [ln for ln in text.splitlines() if ln.strip() and not ba._is_comment(ln)]
         return levelcheck.check_rows(ba.split_links(rows)[0])
+
+    def check_meta(self, name: str, lv: dict) -> None:
+        """Raise ApiError(400) if this level's number is another level's, or if marking it for the cartridge would overflow the cartridge."""
+        others = [o for o in self.levels() if o["name"] != name]
+        for o in others:
+            if o["number"] == lv["number"]:
+                raise ApiError(400, f"{o['name']} is already level number {ba.format_number(lv['number'])}: the numbers say what order the levels are played in, so give this one its own")
+        if lv["cart"]:
+            mine = {"name": name, "number": lv["number"], "size": ba.level_size(lv)}
+            flagged = sorted([o for o in others if o["cart"] and o["size"] is not None] + [mine], key=lambda o: (o["number"], ba.name_key(o["name"])))
+            try:
+                ba.cart_pack([o["size"] for o in flagged], [o["name"] for o in flagged])
+            except ba.AssetError as e:
+                raise ApiError(400, f"it cannot go in the cartridge: {e}") from None
 
     def save_level(self, name: str, text: str) -> dict:
         self.check_name(name)
@@ -409,6 +457,8 @@ def make_handler(project: Project):
                 return self.send_json(200, project.sprites_api())
             if route == "sprites" and method == "PUT":
                 return self.send_json(200, project.save_sprites(self.read_json().get("frames")))
+            if route == "disk" and method == "GET":
+                return self.send_json(200, project.disk_api())
             if route == "palette" and method == "GET":
                 return self.send_json(200, project.palette_api())
             if route == "palette" and method == "PUT":
@@ -423,11 +473,16 @@ def make_handler(project: Project):
                         raise ApiError(400, "send {\"text\": \"...\"}")
                     return self.send_json(200, project.save_level(name, text))
             if route == "check" and method == "POST":
-                text = self.read_json().get("text")
+                body = self.read_json()
+                text, name = body.get("text"), body.get("name")
                 if not isinstance(text, str):
                     raise ApiError(400, "send {\"text\": \"...\"}")
+                if name is not None:
+                    if not isinstance(name, str):
+                        raise ApiError(400, "the name must be a string")
+                    project.check_name(name)
                 try:
-                    return self.send_json(200, {"errors": [], "problems": project.validate("check", text)})
+                    return self.send_json(200, {"errors": [], "problems": project.validate(name, text)})
                 except ApiError as e:
                     if e.status != 400:
                         raise

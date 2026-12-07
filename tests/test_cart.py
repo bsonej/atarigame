@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -105,6 +107,82 @@ class Levels(unittest.TestCase):
             self.assertEqual(text.count(f"\n{lv['name']}:"), 1)
             self.assertEqual(text.count(f"\n{lv['name']}_end:"), 1)
 
+    def real_levels(self) -> list[dict]:
+        return ba.load_levels(ROOT / "assets", ba.parse_tiles(ROOT / "assets" / "tiles.txt"))
+
+    def test_levels_named_for_a_cartridge_are_played_in_level_number_order_whatever_order_they_are_named_in(self) -> None:
+        picked = ba.select_levels(self.real_levels(), ["level4", "level2.txt", " level1 "])
+        self.assertEqual([lv["name"] for lv in picked], ["level1", "level2", "level4"])
+        text = ba.render_levels_cart(picked)
+        self.assertIn("LEVEL_COUNT = 3", text)
+        self.assertLess(text.index("\nlevel1:"), text.index("\nlevel2:"))
+        self.assertNotIn("\nlevel3:", text)
+        self.assertIn("level_items: .byte LEVEL1_ITEMS,LEVEL2_ITEMS,LEVEL4_ITEMS", text)
+
+    def test_choosing_a_level_that_is_not_there_twice_or_none_is_an_error(self) -> None:
+        levels = self.real_levels()
+        with self.assertRaisesRegex(ba.AssetError, "no level called 'level99'"):
+            ba.select_levels(levels, ["level1", "level99"])
+        with self.assertRaisesRegex(ba.AssetError, "listed twice"):
+            ba.select_levels(levels, ["level1", "level1"])
+        with self.assertRaisesRegex(ba.AssetError, "no levels selected"):
+            ba.select_levels(levels, [" ", ""])
+
+    def test_the_cartridge_gets_the_levels_marked_for_it_and_the_others_get_all(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(ROOT / "assets", root / "assets")
+            for name, flag in (("level2", "no"), ("level5", "no")):
+                path = root / "assets" / "levels" / f"{name}.txt"
+                path.write_text(path.read_text().replace("#! cart: yes", f"#! cart: {flag}"))
+            names, problem = ba.build(root, root / "gen")
+            self.assertEqual((names, problem), (["level1", "level3", "level4", "level6"], None))
+            self.assertIn("LEVEL_COUNT = 4", (root / "gen" / "levels_cart.inc").read_text())
+            self.assertIn("LEVEL_COUNT = 6", (root / "gen" / "levels.inc").read_text())
+
+    def test_a_command_line_choice_replaces_the_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(ba.main(["--root", str(ROOT), "--out", tmp, "--cart-levels", "level3,level1"]), 0)
+            self.assertIn("LEVEL_COUNT = 2", (Path(tmp) / "levels_cart.inc").read_text())
+            self.assertEqual(ba.main(["--root", str(ROOT), "--out", tmp, "--cart-levels", "level99"]), 1)
+            self.assertEqual(ba.main(["--root", str(ROOT), "--out", tmp]), 0)
+            self.assertIn("LEVEL_COUNT = 6", (Path(tmp) / "levels_cart.inc").read_text())
+
+    def test_with_no_level_marked_only_the_cartridge_cannot_be_built(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(ROOT / "assets", root / "assets")
+            for path in (root / "assets" / "levels").glob("*.txt"):
+                path.write_text(path.read_text().replace("#! cart: yes", "#! cart: no"))
+            names, problem = ba.build(root, root / "gen")       # the .xex and the disk are still fine
+            self.assertEqual(names, [])
+            self.assertIn("no level is marked for the cartridge", problem)
+            self.assertIn(".fatal", (root / "gen" / "levels_cart.inc").read_text())
+            self.assertIn("LEVEL_COUNT = 6", (root / "gen" / "levels.inc").read_text())
+
+    def test_too_many_marked_levels_stop_only_the_cartridge_build(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(ROOT / "assets", root / "assets")
+            with mock.patch.object(ba, "CART_MAX_LEVELS", 4):
+                names, problem = ba.build(root, root / "gen")
+            self.assertEqual(names, [])
+            self.assertIn("do not fit the cartridge", problem)
+            self.assertIn(".fatal", (root / "gen" / "levels_cart.inc").read_text())
+
+    def test_a_cartridge_with_a_level_it_has_no_room_for_does_not_assemble(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            gen = Path(tmp) / "gen"
+            shutil.copytree(ROOT / "src" / "gen", gen)
+            (gen / "levels_cart.inc").write_text('        .fatal "no level is marked for the cartridge"\n')
+            src = Path(tmp) / "src"
+            src.mkdir()
+            (src / "gen").symlink_to(gen)
+            (src / "main.s").write_text((ROOT / "src" / "main.s").read_text())
+            r = subprocess.run(["ca65", "-D", "CART", "-I", str(src), "-o", str(Path(tmp) / "x.o"), str(src / "main.s")], capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("no level is marked for the cartridge", r.stdout + r.stderr)
+
     def test_a_level_over_a_bank_is_an_error(self) -> None:
         lv = {"name": "level1", "data": [1] * 960, "spawn": (1, 1), "items": 0, "pegs": [(0, 0, 0, 0, 0, 0)] * 50000,
               "blades": [], "slides": [], "buttons": [], "links": [], "gravs": [], "linked": set()}
@@ -117,6 +195,18 @@ class Levels(unittest.TestCase):
         levels = [{**lv, "name": f"level{i}"} for i in range(1, 40)]  # 40 levels of about 4.4 KB
         with self.assertRaisesRegex(ba.AssetError, "level banks"):
             ba.render_levels_cart(levels)
+
+
+@unittest.skipUnless((ROOT / "build" / "cart" / "code.bin").exists(), "run `task build-cart` first")
+class Tables(unittest.TestCase):
+    def test_the_program_with_a_full_cartridge_of_level_tables_still_fits_the_16k_it_is_linked_into(self) -> None:
+        text = (ROOT / "src" / "gen" / "levels_cart.inc").read_text()
+        m = re.search(r"LEVEL_COUNT = (\d+)", text)
+        if not m:
+            self.skipTest("the cartridge's levels are not built")
+        size = (ROOT / "build" / "cart" / "code.bin").stat().st_size
+        full = size + (ba.CART_MAX_LEVELS - int(m.group(1))) * ba.CART_TABLE_BYTES
+        self.assertLessEqual(full, 0x4000, f"{ba.CART_MAX_LEVELS} levels' tables would make the program {full} bytes; it has room for 16384")
 
 
 @unittest.skipUnless(CAR.exists() and LABELS.exists() and shutil.which("ca65"), "run `task build-cart` first")
