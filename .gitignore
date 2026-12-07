@@ -3,3 +3,5 @@ src/gen/
 .task/
 .DS_Store
 __pycache__/
+worker/.dev.vars
+worker/.wrangler/
