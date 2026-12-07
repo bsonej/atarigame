@@ -11,10 +11,10 @@
   },
   "d1_databases": [
     {
+      // The code reads this as env.DB, so the binding name must stay "DB"
       "binding": "DB",
       "database_name": "atarigame",
-      // `wrangler d1 create atarigame` prints the real id; put it here before deploying
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "1bea2d10-8db6-4a8b-87be-e27c17858bc6",
       "migrations_dir": "migrations"
     }
   ],
