@@ -264,7 +264,7 @@ class LevelTables(unittest.TestCase):
         self.p = Project()
         self.addCleanup(self.p.cleanup)
 
-    def test_levels_are_ordered_naturally_and_tabulated(self) -> None:
+    def test_levels_without_numbers_are_ordered_by_the_number_in_their_names_and_tabulated(self) -> None:
         for n in (10, 2):
             self.p.write(f"assets/levels/level{n}.txt", level(good_rows()))
         text = self.p.build().joinpath("levels.inc").read_text()
@@ -273,6 +273,66 @@ class LevelTables(unittest.TestCase):
         self.assertIn("level_items: .byte LEVEL1_ITEMS,LEVEL2_ITEMS,LEVEL10_ITEMS", text)
         self.assertIn("level_sx:    .byte 8,8,8", text)  # spawn column 2 -> pixel 8
         self.assertIn("level_sy:    .byte 176,176,176", text)  # row 22 -> line 176
+
+    def test_levels_are_ordered_by_their_level_number_not_their_names(self) -> None:
+        head = lambda n: [f"# Level: x", f"#! number: {n}"]  # noqa: E731
+        self.p.write("assets/levels/level1.txt", level(head(30) + good_rows()))
+        self.p.write("assets/levels/level2.txt", level(head(2.5) + good_rows()))
+        self.p.write("assets/levels/zebra.txt", level(head(1) + good_rows()))
+        text = self.p.build().joinpath("levels.inc").read_text()
+        self.assertIn("level_lo:    .byte <zebra,<level2,<level1", text)
+
+    def test_a_level_without_a_number_takes_the_last_number_in_its_name(self) -> None:
+        for n in (12, 3):
+            self.p.write(f"assets/levels/level{n}.txt", level(good_rows()))
+        self.p.write("assets/levels/final.txt", level(good_rows()))
+        text = self.p.build().joinpath("levels.inc").read_text()
+        self.assertIn("level_lo:    .byte <level1,<level3,<level12,<final", text)
+
+    def test_two_levels_with_the_same_number_are_refused_and_named(self) -> None:
+        self.p.write("assets/levels/level2.txt", level(["#! number: 1"] + good_rows()))
+        with self.assertRaises(ba.AssetError) as cm:
+            self.p.build()
+        self.assertIn("level1 and level2 are both level number 1", str(cm.exception))
+
+    def test_a_bad_number_or_cart_flag_is_refused(self) -> None:
+        for line in ("#! number: abc", "#! number: 1000", "#! number: 1.234", "#! number: -2", "#! number:", "#! cart: maybe", "#! cart:"):
+            with self.subTest(line):
+                self.p.write("assets/levels/level1.txt", level([line] + good_rows()))
+                with self.assertRaises(ba.AssetError) as cm:
+                    self.p.build()
+                self.assertIn(line.split(":")[0].replace("#! ", "'#! ") + ":", str(cm.exception))
+
+    def test_a_number_or_flag_given_twice_is_refused(self) -> None:
+        self.p.write("assets/levels/level1.txt", level(["#! number: 1", "#! number: 2"] + good_rows()))
+        with self.assertRaisesRegex(ba.AssetError, "twice"):
+            self.p.build()
+
+    def test_the_header_lines_do_not_change_the_map(self) -> None:
+        plain = self.p.build().joinpath("levels.inc").read_text()
+        self.p.write("assets/levels/level1.txt", level(["#! number: 1", "#! cart: yes", "#! some other note"] + good_rows()))
+        self.assertEqual(map_bytes(self.p.build().joinpath("levels.inc").read_text()), map_bytes(plain))
+
+    def test_the_flags_say_yes_or_no_in_either_case_and_default_to_no(self) -> None:
+        self.assertFalse(ba.level_meta("", "level1")["cart"])
+        for yes in ("yes", "YES", "true", "1"):
+            self.assertTrue(ba.level_meta(f"#! cart: {yes}\n", "level1")["cart"], yes)
+        for no in ("no", "No", "false", "0"):
+            self.assertFalse(ba.level_meta(f"#! cart: {no}\n", "level1")["cart"], no)
+        self.assertEqual(ba.level_meta("#! Number: 7\n", "level1")["number"], 7)
+
+    def test_the_cartridge_packs_levels_in_order_and_never_splits_one(self) -> None:
+        sizes = [5000, 4000, 3000, 8100, 100]
+        self.assertEqual(ba.cart_pack(sizes), [0, 1, 1, 2, 3])   # 5000 | 4000+3000 | 8000 | 100: each next-fit, in this order
+        with self.assertRaisesRegex(ba.AssetError, "no room"):
+            ba.cart_pack([ba.CART_BANK_SIZE] * (ba.CART_LEVEL_BANKS + 1))
+        with self.assertRaisesRegex(ba.AssetError, "more than a cartridge bank holds"):
+            ba.cart_pack([ba.CART_BANK_SIZE + 1])
+
+    def test_the_cartridge_holds_as_many_levels_as_its_tables_have_room_for(self) -> None:
+        self.assertEqual(ba.CART_MAX_LEVELS, ba.CART_TABLE_ROOM // ba.CART_TABLE_BYTES)
+        self.assertTrue(ba.cart_fits([100] * ba.CART_MAX_LEVELS))
+        self.assertFalse(ba.cart_fits([100] * (ba.CART_MAX_LEVELS + 1)))
 
     def test_levels_may_have_at_most_250_things_to_collect(self) -> None:
         rows = good_rows()

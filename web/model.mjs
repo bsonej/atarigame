@@ -112,14 +112,123 @@ export function titleOf(header) {
   return '';
 }
 
-export function serializeLevel(rows, name, title) {
+// A level file's header may carry two build lines (build_assets.py level_meta is the same thing):
+//   #! number: 3     where the level comes in the game: every build plays its levels from the lowest number to the highest
+//   #! cart: yes     whether the cartridge has this level (the disk and the .xex always have every level)
+// Without a number the level takes the last number in its file name (level12 is 12; no digits is 999); without 'cart' it is left out.
+export const LEVEL_NUMBER_RE = /^\d{1,3}(\.\d{1,2})?$/; // 0 - 999.99, so a level can be slipped between two others (2.5)
+export const DEFAULT_LEVEL_NUMBER = 999;
+
+export function defaultNumber(name) {
+  const found = String(name).match(/\d+/g);
+  const n = found ? Number(found[found.length - 1]) : NaN;
+  return found && n <= 999 ? n : DEFAULT_LEVEL_NUMBER;
+}
+
+/** {number, cart, numbered, errors} from the '#!' lines of a level's header (`numbered`: the file gives the number itself). */
+export function levelMeta(header, name) {
+  const meta = { number: defaultNumber(name), cart: false, numbered: false, errors: [] };
+  const seen = new Set();
+  for (const line of header) {
+    const m = /^#!\s*(number|cart)\s*:\s*(.*?)\s*$/i.exec(line.trim());
+    if (!m) continue;
+    const key = m[1].toLowerCase();
+    const value = m[2];
+    if (seen.has(key)) meta.errors.push(`'#! ${key}:' is there twice`);
+    seen.add(key);
+    if (key === 'number') {
+      if (LEVEL_NUMBER_RE.test(value)) Object.assign(meta, { number: Number(value), numbered: true });
+      else meta.errors.push(`'#! number: ${value}' is not a number from 0 to 999.99 (at most two decimals)`);
+    } else if (/^(yes|true|1)$/i.test(value)) meta.cart = true;
+    else if (!/^(no|false|0)$/i.test(value)) meta.errors.push(`'#! cart: ${value}' should say yes or no`);
+  }
+  return meta;
+}
+
+/** The order levels are played in: by number, then by file name (numbers inside names compare as numbers). */
+export function compareLevels(a, b) {
+  if (a.number !== b.number) return a.number - b.number;
+  const key = (n) => n.split(/(\d+)/).map((x) => (/^\d+$/.test(x) ? Number(x) : x));
+  const ka = key(a.name);
+  const kb = key(b.name);
+  for (let i = 0; i < Math.min(ka.length, kb.length); i++) {
+    if (ka[i] === kb[i]) continue;
+    return typeof ka[i] === typeof kb[i] ? (ka[i] < kb[i] ? -1 : 1) : typeof ka[i] === 'number' ? -1 : 1;
+  }
+  return ka.length - kb.length;
+}
+
+/** `meta` is {number, cart}: when it is given the header says so. */
+export function serializeLevel(rows, name, title, meta = null) {
   const num = (/\d+/.exec(name) || [name])[0];
   return (
     `# Level ${num}${title ? `: ${title}` : ''}. 40 columns x 24 rows. Row 0 is reserved for the score display.\n` +
+    (meta ? `#! number: ${meta.number}\n#! cart: ${meta.cart ? 'yes' : 'no'}\n` : '') +
     '# Characters are defined in assets/tiles.txt (see the table in README.md). p = a peg (one per block)\n' +
     rows.join('\n') +
     '\n'
   );
+}
+
+/** The bytes a level takes in the cartridge's banks (build_assets.py level_size): its zero-run packed map and its tables. */
+export function levelSize(compiled) {
+  let packed = 0;
+  const map = compiled.map.slice(0, COLS * ROWS);
+  for (let i = 0; i < map.length; ) {
+    if (map[i] === 0) {
+      let n = 0;
+      while (i < map.length && map[i] === 0 && n < 255) {
+        i++;
+        n++;
+      }
+      packed += 2;
+    } else {
+      packed++;
+      i++;
+    }
+  }
+  const n = (a) => (a ? a.length : 0);
+  return packed + 2 + 1 + 6 * n(compiled.pegs) + 1 + 3 * n(compiled.blades) + 1 + 3 * n(compiled.slides)
+    + 1 + 4 * n(compiled.buttons) + 1 + 4 * n(compiled.links) + 1 + 4 * n(compiled.gravs);
+}
+
+/**
+ * Which banks of the cartridge the levels of these sizes go in, in this order, none split between two banks (build_assets.py
+ * cart_pack). `limits` is {bankSize, banks, maxLevels} (the editor server's `cart`). {ok, banks, reason}.
+ */
+export function cartPack(sizes, limits) {
+  if (sizes.length > limits.maxLevels) return { ok: false, banks: [], reason: `the game has room for ${limits.maxLevels} levels' tables in the cartridge` };
+  const banks = [];
+  let bank = -1;
+  let used = limits.bankSize;
+  for (const size of sizes) {
+    if (size > limits.bankSize) return { ok: false, banks, reason: 'a level is bigger than a cartridge bank' };
+    if (used + size > limits.bankSize) {
+      bank++;
+      used = 0;
+      if (bank >= limits.banks) return { ok: false, banks, reason: `the ${limits.banks} level banks are full` };
+    }
+    used += size;
+    banks.push(bank);
+  }
+  return { ok: true, banks, reason: '' };
+}
+
+/**
+ * The cartridge as these levels would leave it: `levels` are {name, number, cart, size}. {count, bytes, capacity, ok, reason, bank
+ * (the last bank in use)}: ok is false when the marked levels do not all fit.
+ */
+export function cartStatus(levels, limits) {
+  const marked = levels.filter((l) => l.cart && Number.isFinite(l.size)).sort(compareLevels);
+  const packed = cartPack(marked.map((l) => l.size), limits);
+  return {
+    count: marked.length,
+    bytes: marked.reduce((t, l) => t + l.size, 0),
+    capacity: limits.banks * limits.bankSize,
+    ok: packed.ok,
+    reason: packed.reason,
+    bank: packed.banks.length ? packed.banks[packed.banks.length - 1] + 1 : 0,
+  };
 }
 
 /** Put the left/right/both-ends variant on tiles whose neighbour is a different tile (screen edge = same). */
@@ -556,6 +665,7 @@ export function compileLevel(allRows, tables) {
   warnings.push(...warningsLink);
   return {
     map, spawn, items, stars, dots, doors, pegs, errors, warnings, pegMarks, starts, blades, slides,
+    bladesRaw: bladesFound.runs, // as the file gives them: an unset delay stays null, which the game stores as 255 (the disk builder)
     buttons: linksFound.buttons, links: linksFound.links, gravs: linksFound.gravs,
   };
 }

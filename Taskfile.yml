@@ -68,9 +68,10 @@ tasks:
         0x0700={{.BUILD_DIR}}/test/levels.bin 0x2000={{.BUILD_DIR}}/test/code.bin 0x6000={{.BUILD_DIR}}/test/charset.bin 0x9C00={{.BUILD_DIR}}/test/song.bin 0xA800={{.BUILD_DIR}}/test/levels_hi.bin 0xB600={{.BUILD_DIR}}/test/splash.bin
 
   build-cart:
-    desc: Assemble build/atarigame.car, a 128 KB cartridge image (Atarimax type; also build/atarigame.rom, the bare ROM)
+    desc: "Assemble build/atarigame.car, a 128 KB cartridge image (Atarimax type; also build/atarigame.rom, the bare ROM). Choose the levels: `task build-cart LEVELS=level1,level4` (default: the levels marked `#! cart: yes`; they play in level-number order)"
     deps: [assets]
     cmds:
+      - python3 tools/build_assets.py --cart-levels '{{default "" .LEVELS}}'
       - mkdir -p {{.BUILD_DIR}}/cart
       - ca65 -D CART -I src -l {{.BUILD_DIR}}/cart/game.lst -o {{.BUILD_DIR}}/cart/main.o src/main.s
       - cd {{.BUILD_DIR}}/cart && ld65 -C ../../cfg/atari-cart.cfg -m game.map -Ln game.lbl main.o
@@ -80,6 +81,7 @@ tasks:
     desc: Build build/atarigame-cart-test.car, the cartridge with its joystick in RAM (for tools/headless.py)
     deps: [assets]
     cmds:
+      - python3 tools/build_assets.py --cart-levels '{{default "" .LEVELS}}'
       - mkdir -p {{.BUILD_DIR}}/cart-test
       - ca65 -D TEST -D CART -I src -o {{.BUILD_DIR}}/cart-test/main.o src/main.s
       - cd {{.BUILD_DIR}}/cart-test && ld65 -C ../../cfg/atari-cart.cfg -Ln game.lbl main.o
@@ -90,6 +92,39 @@ tasks:
     deps: [build-cart]
     cmds:
       - atari800 -xl -nobasic -cart {{.BUILD_DIR}}/{{.NAME}}.car
+
+  build-disk:
+    desc: "Assemble build/atarigame.atr, a 90 KB disk with every level (AUTORUN.SYS, boots without DOS). Onto your own DOS 2.x disk: `task build-disk DOS=dos25.atr`; just some levels: `task build-disk DISK_LEVELS=level1,level3`"
+    deps: [assets]
+    cmds:
+      - mkdir -p {{.BUILD_DIR}}/disk
+      - ca65 -D DISK -I src -l {{.BUILD_DIR}}/disk/{{.NAME}}.lst -o {{.BUILD_DIR}}/disk/main.o src/main.s
+      - >-
+        ld65 -C cfg/atari-disk.cfg -m {{.BUILD_DIR}}/disk/{{.NAME}}.map
+        -Ln {{.BUILD_DIR}}/disk/{{.NAME}}.lbl {{.BUILD_DIR}}/disk/main.o
+      - >-
+        python3 tools/lvpack.py {{.BUILD_DIR}}/disk -o {{.BUILD_DIR}}/disk/{{.NAME}}.xex --name {{.NAME}}
+        {{if .DISK_LEVELS}}--levels {{.DISK_LEVELS}}{{end}}
+      - >-
+        python3 tools/mkatr.py -o {{.BUILD_DIR}}/{{.NAME}}.atr --workdir {{.BUILD_DIR}}/disk
+        {{if .DOS}}--base {{.DOS}}{{end}} {{.BUILD_DIR}}/disk/{{.NAME}}.xex
+
+  build-disk-test:
+    desc: Build build/atarigame-disk-test.atr, the disk with its joystick in RAM (for tools/headless.py)
+    deps: [assets]
+    cmds:
+      - mkdir -p {{.BUILD_DIR}}/disk-test
+      - ca65 -D TEST -D DISK -I src -o {{.BUILD_DIR}}/disk-test/main.o src/main.s
+      - >-
+        ld65 -C cfg/atari-disk-test.cfg -Ln {{.BUILD_DIR}}/disk-test/{{.NAME}}.lbl {{.BUILD_DIR}}/disk-test/main.o
+      - python3 tools/lvpack.py {{.BUILD_DIR}}/disk-test -o {{.BUILD_DIR}}/disk-test/{{.NAME}}.xex --name {{.NAME}}
+      - python3 tools/mkatr.py -o {{.BUILD_DIR}}/{{.NAME}}-disk-test.atr --workdir {{.BUILD_DIR}}/disk-test {{.BUILD_DIR}}/disk-test/{{.NAME}}.xex
+
+  run-disk:
+    desc: Boot the disk in the atari800 emulator (XL/XE)
+    deps: [build-disk]
+    cmds:
+      - atari800 -xl -nobasic {{.BUILD_DIR}}/{{.NAME}}.atr
 
   run:
     desc: Run in the atari800 emulator (XL/XE, 64 KB)

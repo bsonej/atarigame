@@ -18,6 +18,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def main() -> None:
     project = Project(ROOT)
+    if not (ROOT / "build" / "disk" / "template.json").exists():
+        sys.exit("export_pages: run `task build-disk` first (the page's \"Make a disk\" fills in the program it leaves in build/disk/)")
     out = ROOT / "web" / "data"
     (out / "level").mkdir(parents=True, exist_ok=True)
     files = {
@@ -25,6 +27,7 @@ def main() -> None:
         "levels.json": project.levels(),
         "sprites.json": project.sprites_api(),
         "palette.json": project.palette_api(),
+        "disk.json": project.disk_api(),   # for "Make a disk": needs `task build-disk` first
     }
     for level in files["levels.json"]:
         files[f"level/{level['name']}.json"] = {"name": level["name"], "text": project.read_level(level["name"])}

@@ -39,6 +39,10 @@
 ; ---- OS and hardware registers --------------------------------------------
 RTCLOK  = $12           ; frame counter, low byte at RTCLOK+2
 ATRACT  = $4D           ; OS attract-mode timer (reset every frame so the OS never dims the colours)
+.ifdef DISK
+PORTB   = $D301         ; XL/XE memory control: bit 1 clear = BASIC's ROM is in
+BASICF  = $03F8         ; OS: 0 = BASIC is wanted after a warm start
+.endif
 SDMCTL  = $022F
 SDLSTL  = $0230
 VVBLKD  = $0224         ; deferred vertical-blank vector (the OS has copied its shadow registers when it runs)
@@ -102,7 +106,7 @@ RMT_PLAY   = RMT_BASE + $0273
 RMT_STOP   = RMT_BASE + $0279
 RMT_MODULE = $A400
 
-; ---- memory layout (must match cfg/atari-xex.cfg) --------------------------
+; ---- memory layout (must match cfg/atari-xex.cfg, cfg/atari-disk.cfg, cfg/atari-cart.cfg) ---------
 CHARSET_ADDR = $6000
 SCREEN  = $6500         ; 24 rows x 40 columns (1 KB reserved)
 SPLASH_TEXT = 22        ; the title's two text rows (22 and 23) are rows of the screen RAM, under the picture
@@ -464,6 +468,13 @@ lk_ti:    .res 1
 
 start:
         cld
+.ifdef DISK
+        lda PORTB               ; BASIC off: on an XL/XE its ROM would hide $A000-$BFFF, where the song and the maps are
+        ora #$02                ; (the .xex is started with BASIC out, or by the cartridge's own boot code)
+        sta PORTB
+        lda #1
+        sta BASICF              ; ... and stays off after a warm start
+.endif
         lda #0
         sta hiscore
         sta hiscore+1
@@ -2506,7 +2517,11 @@ enter_attract:
         clc
         adc #1
         sta level
+.ifdef DISK
+        cmp wrap_tab+1          ; (a disk may have fewer maps than that)
+.else
         cmp #DEMO_LEVELS
+.endif
         bcc @s
         lda #0
 @s:     sta demo_n              ; (level - 1) is demo_n before this call; next run uses the next map
@@ -6710,6 +6725,30 @@ ai_ground:
 ; ---------------------------------------------------------------------------
 .ifdef CART
         .include "gen/levels_cart.inc"  ; the maps, one segment a ROM bank, and the level tables (RODATA, in RAM)
+.elseif .defined(DISK)
+        ; The disk's maps are not assembled into the program. Only the tables that say which maps there are, and where, are
+        ; here, in RAM at $7800 (cfg/atari-disk.cfg): tools/lvpack.py (and the editor, in the page) fill them in with the maps of
+        ; the levels the disk is made with, and put the maps in the free areas of memory. LEVEL_MAX is the most levels it can
+        ; have; lvpack.py finds the tables and the size of one from the label file, in this order (the order of _tables in
+        ; tools/build_assets.py) with wrap_tab last.
+LEVEL_MAX = 32
+        .segment "LVTAB"
+level_lo:    .res LEVEL_MAX         ; where each map is
+level_hi:    .res LEVEL_MAX
+level_items: .res LEVEL_MAX         ; how many things to collect
+level_pg_lo: .res LEVEL_MAX         ; its pegs, blades, sliding platforms, and buttons and falling parts
+level_pg_hi: .res LEVEL_MAX
+level_bl_lo: .res LEVEL_MAX
+level_bl_hi: .res LEVEL_MAX
+level_sl_lo: .res LEVEL_MAX
+level_sl_hi: .res LEVEL_MAX
+level_lk_lo: .res LEVEL_MAX
+level_lk_hi: .res LEVEL_MAX
+level_sx:    .res LEVEL_MAX         ; where he starts
+level_sy:    .res LEVEL_MAX
+wrap_tab:    .res 2                 ; how many maps there are, and how many of them a demo plays (at most DEMO_LEVELS)
+        .export level_lo, level_hi, level_items, level_pg_lo, level_pg_hi, level_bl_lo, level_bl_hi, level_sl_lo, level_sl_hi   ; for the label file
+        .export level_lk_lo, level_lk_hi, level_sx, level_sy, wrap_tab                                                          ; (tools/lvpack.py)
 .else
         .segment "LEVELS"           ; the maps live at $0700 (free RAM: no DOS). They no longer fit beside the code.
 
@@ -6868,7 +6907,9 @@ peg_shape: .byte $70,$70,$30,$70,$50,$70,$70,$50   ; the towel, in the peg's own
 peg_shape_r: .byte $70,$70,$60,$70,$50,$70,$70,$50   ; those three columns reversed in place: a peg moving right
 nb_dc:     .byte $FF,1,0,0              ; the four neighbours of a block: left, right, up, down
 nb_dr:     .byte 0,0,$FF,1
+.ifndef DISK                    ; (the disk's is in RAM with its level tables)
 wrap_tab:  .byte LEVEL_COUNT,DEMO_LEVELS
+.endif
 
 ; Points (offset from px,py) that collect items.
 pt_dx:  .byte 0,3,0,3,0,3

@@ -1,10 +1,11 @@
 // The level editor: drag parts from the palette onto the board, test-play the level right in the page, and
 // save it as assets/levels/<name>.txt for the real game to pick up (task build / task run-map).
 
-import { COLS, ROWS, makeTables, parseLevelText, compileLevel, serializeLevel, titleOf, blankRows, applyCaps, applyDots, applyTwins, BLADE_W, LINKS_MARK, GRAVITY_TILES } from './model.mjs';
+import { COLS, ROWS, makeTables, parseLevelText, compileLevel, serializeLevel, titleOf, levelMeta, defaultNumber, compareLevels, levelSize, cartStatus, LEVEL_NUMBER_RE, blankRows, applyCaps, applyDots, applyTwins, BLADE_W, LINKS_MARK, GRAVITY_TILES } from './model.mjs';
+import { buildDisk, diskStatus } from './diskbuild.mjs';
 import { Game, MODE, JOY, STATE, BLADE_PIC, bladeFrame } from './engine.js';
 import { Atlas, COLORS, applyPlayerColours, bobFloat, cellSize, drawMap, drawTile, drawSprite, drawPlayer, drawHud, dissolveFrame, drawSuds, PEG_SHAPE, PEG_SHAPE_R } from './render.js';
-import { GROUPS, STAMPS, DOOR_NAMES, DOOR_CELLS, SCENE_W, SCENE_H, sceneFor, trampolineSpan, absorbTrampolines, isTrampolinePiece, bladeSpan, absorbBlades, isBladePiece, SLIDE_CHAR, SLIDE_NAME, SLIDE_ARROW } from './palette.js';
+import { GROUPS, STAMPS, DOOR_NAMES, DOOR_CELLS, SCENE_W, SCENE_H, sceneFor, trampolineSpan, absorbTrampolines, isTrampolinePiece, bladeSpan, absorbBlades, isBladePiece, SLIDE_CHAR, SLIDE_NAME, SLIDE_ARROW, packAround, makeRoom } from './palette.js';
 
 const $ = (id) => document.getElementById(id);
 const DRAFT_KEY = 'factoryEditor.draft';
@@ -22,6 +23,9 @@ const S = {
   link: null, // {group}: choosing what a button sets off
   name: 'level6',
   title: '',
+  number: '6', // where the level comes in the game (the box's text: it may be half typed)
+  cart: false, // whether the cartridge build has this level
+  cartLimits: null, // {bankSize, banks, maxLevels} from the server
   loaded: null, // the text on disk when the level was loaded or last saved ('' for a new one)
   levels: [],
   brush: null,
@@ -116,22 +120,70 @@ function setGridFromRows(all) {
   return warn;
 }
 
-/** Where this level would sit among the game's levels (natural order of the file names): it sets the row hues. */
+/** Where this level would sit among the game's levels (by number, then file name): it sets the row hues. */
 function levelIndex() {
-  const key = (n) => n.split(/(\d+)/).map((x) => (/^\d+$/.test(x) ? Number(x) : x));
-  const cmp = (a, b) => {
-    const ka = key(a);
-    const kb = key(b);
-    for (let i = 0; i < Math.min(ka.length, kb.length); i++) {
-      if (ka[i] === kb[i]) continue;
-      return typeof ka[i] === typeof kb[i] ? (ka[i] < kb[i] ? -1 : 1) : typeof ka[i] === 'number' ? -1 : 1;
-    }
-    return ka.length - kb.length;
-  };
-  const names = S.levels.map((l) => l.name).filter((n) => n !== S.name);
-  names.push(S.name);
-  names.sort(cmp);
-  return names.indexOf(S.name);
+  const mine = { name: S.name, number: numberOf() };
+  const others = S.levels.filter((l) => l.name !== S.name).map((l) => ({ name: l.name, number: l.number ?? defaultNumber(l.name) }));
+  return others.filter((o) => compareLevels(o, mine) < 0).length;
+}
+
+/** The level's number as typed, or the one its name gives while the box does not hold a good number. */
+function numberOf() {
+  const t = S.number.trim();
+  return LEVEL_NUMBER_RE.test(t) ? Number(t) : defaultNumber(S.name);
+}
+
+const levelText = () => serializeLevel(text(), S.name, S.title, { number: numberOf(), cart: S.cart });
+
+/** The number that puts a new level after the rest. */
+function nextNumber() {
+  const nums = S.levels.map((l) => l.number ?? defaultNumber(l.name)).filter((n) => n < 999);
+  return Math.min(999, Math.floor(Math.max(0, ...nums)) + 1);
+}
+
+function levelEntries() {
+  const others = S.levels
+    .filter((l) => l.name !== S.name)
+    .map((l) => ({ name: l.name, number: l.number ?? defaultNumber(l.name), cart: !!l.cart, size: l.size ?? NaN }));
+  const saved = S.levels.find((l) => l.name === S.name);
+  const size = S.compiled && !S.compiled.errors.length ? levelSize(S.compiled) : saved?.size ?? NaN;
+  return [...others, { name: S.name, number: numberOf(), cart: S.cart, size }];
+}
+
+/** What is wrong with the number and cartridge flag (null: nothing), so a level is not saved the build would refuse. */
+function metaProblem() {
+  const t = S.number.trim();
+  if (!LEVEL_NUMBER_RE.test(t)) return 'The level number must be from 0 to 999.99, with at most two decimals.';
+  const n = Number(t);
+  const dup = S.levels.find((l) => l.name !== S.name && (l.number ?? defaultNumber(l.name)) === n);
+  if (dup) return `${dup.name} is already level number ${n}. Pick another number.`;
+  if (S.cart && S.cartLimits) {
+    const status = cartStatus(levelEntries(), S.cartLimits);
+    if (!status.ok) return `It cannot go in the cartridge: ${status.reason}.`;
+  }
+  return null;
+}
+
+function updateCart() {
+  const box = $('cart');
+  const line = $('cart-status');
+  if (!S.cartLimits) {
+    box.disabled = true;
+    line.textContent = '';
+    return;
+  }
+  const entries = levelEntries();
+  const now = cartStatus(entries, S.cartLimits);
+  const mine = entries[entries.length - 1];
+  const withIt = cartStatus(entries.map((l) => (l === mine ? { ...l, cart: true } : l)), S.cartLimits);
+  const kb = (n) => (n / 1024).toFixed(1);
+  box.checked = S.cart;
+  box.disabled = !S.cart && !withIt.ok;
+  box.title = box.disabled ? `Not room for it in the cartridge: ${withIt.reason}. Take another level out first.` : 'The cartridge build includes this level (the disk always has every level)';
+  const problem = metaProblem();
+  line.className = problem || !now.ok ? 'help tight bad' : 'help tight';
+  line.textContent = problem
+    || `Cartridge: ${now.count} of up to ${S.cartLimits.maxLevels} levels, ${kb(now.bytes)} of ${kb(now.capacity)} KB${box.disabled ? ` - full, ${withIt.reason}` : ''}.`;
 }
 
 function loadLevel(name, fileText, { onDisk = true } = {}) {
@@ -139,6 +191,10 @@ function loadLevel(name, fileText, { onDisk = true } = {}) {
   const warn = setGridFromRows(parsed.rows);
   S.name = name;
   S.title = titleOf(parsed.header);
+  const meta = levelMeta(parsed.header, name);
+  S.number = String(meta.number);
+  S.cart = meta.cart;
+  if (meta.errors.length) toast(`Level header: ${meta.errors.join('; ')}`, 'warn');
   S.loaded = onDisk ? fileText : null;
   S.undo = [];
   S.redo = [];
@@ -162,12 +218,13 @@ function changed(dirtying = true) {
 function isDirty() {
   if (S.loaded === null) return snapshot() !== blankRows().join('\n') || S.title !== '';
   const base = parseLevelText(S.loaded);
-  return snapshot() !== base.rows.join('\n') || S.title !== titleOf(base.header);
+  const meta = levelMeta(base.header, S.name);
+  return snapshot() !== base.rows.join('\n') || S.title !== titleOf(base.header) || numberOf() !== meta.number || S.cart !== meta.cart;
 }
 
 function saveDraft() {
   try {
-    localStorage.setItem(DRAFT_KEY, JSON.stringify({ name: S.name, title: S.title, text: serializeLevel(text(), S.name, S.title), loaded: S.loaded }));
+    localStorage.setItem(DRAFT_KEY, JSON.stringify({ name: S.name, title: S.title, text: levelText(), loaded: S.loaded }));
   } catch {
     /* private mode or full: no draft */
   }
@@ -711,59 +768,379 @@ function addItem(item) {
   return item;
 }
 
+const PAL_ORDER_KEY = 'factoryEditor.paletteOrder';
+const PAL_PLACES_KEY = 'factoryEditor.palettePlaces';
+const PAL_WIDTH_KEY = 'factoryEditor.paletteWidth';
+
+function itemKey(item) {
+  return item.kind === 'stamp' ? `stamp:${item.label}` : `${item.kind}:${item.name || item.ch || ''}`;
+}
+
+function savedPaletteOrder() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PAL_ORDER_KEY) || '{}');
+    return raw && typeof raw === 'object' ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Saved keys first, then any tile the palette grew that the saved order does not mention yet. */
+function orderItems(items, saved) {
+  if (!Array.isArray(saved) || !saved.length) return items.slice();
+  const byKey = new Map(items.map((it) => [itemKey(it), it]));
+  const out = [];
+  for (const key of saved) {
+    const it = byKey.get(key);
+    if (!it) continue;
+    out.push(it);
+    byKey.delete(key);
+  }
+  for (const it of items) if (byKey.has(itemKey(it))) out.push(it);
+  return out;
+}
+
+function savedPalettePlaces() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PAL_PLACES_KEY) || '{}');
+    return raw && typeof raw === 'object' ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+function savePalettePlaces() {
+  const places = {};
+  for (const box of document.querySelectorAll('#palette .pal-grid, #palette .pal-stamps')) {
+    places[box.dataset.group] = [...box.querySelectorAll('.pal-item')].map((el) => ({
+      key: el.dataset.key,
+      x: parseFloat(el.style.left) || 0,
+      y: parseFloat(el.style.top) || 0,
+    }));
+  }
+  localStorage.setItem(PAL_PLACES_KEY, JSON.stringify(places));
+}
+
 function buildPalette() {
   const root = $('palette');
   root.textContent = '';
+  const order = savedPaletteOrder();
   const make = (item, node) => {
     node.className = 'pal-item';
     node.setAttribute('role', 'button');
     node.tabIndex = 0;
-    node.draggable = true;
     node.title = item.tip || '';
     node.setAttribute('aria-label', item.label || item.tip || item.name || item.kind);
     node.dataset.item = item.id;
+    node.dataset.key = itemKey(item);
     node.addEventListener('click', () => selectBrush(item));
-    node.addEventListener('dragstart', (e) => {
-      e.dataTransfer.setData('text/plain', String(item.id));
-      e.dataTransfer.effectAllowed = 'copy';
-      const img = node.querySelector('canvas');
-      if (img) e.dataTransfer.setDragImage(img, 8, 8);
-      selectBrush(item);
-    });
+    node.addEventListener('dragstart', (e) => e.preventDefault());
+    node.addEventListener('pointerdown', (e) => startPaletteDrag(e, node, item));
     return node;
   };
-  for (const g of GROUPS) {
+  const addBox = (title, className, items, fill) => {
     const h = document.createElement('h3');
-    h.textContent = g.title;
+    h.textContent = title;
     root.append(h);
     const box = document.createElement('div');
-    box.className = 'pal-grid';
-    for (const it of g.items) {
+    box.className = className;
+    box.dataset.group = title;
+    for (const it of orderItems(items, order[title])) {
       addItem(it);
       const btn = make(it, document.createElement('div'));
-      btn.append(iconFor(it, 64));
+      fill(btn, it);
       box.append(btn);
     }
     root.append(box);
-  }
-  const h = document.createElement('h3');
-  h.textContent = 'Ready-made (drag or click, then click the board)';
-  root.append(h);
-  const box = document.createElement('div');
-  box.className = 'pal-stamps';
-  for (const st of STAMPS) {
-    st.kind = 'stamp';
-    addItem(st);
-    const btn = make(st, document.createElement('div'));
+  };
+  for (const g of GROUPS) addBox(g.title, 'pal-grid', g.items, (btn, it) => btn.append(iconFor(it, 64)));
+  for (const st of STAMPS) st.kind = 'stamp';
+  addBox('Ready-made', 'pal-stamps', STAMPS, (btn, st) => {
     btn.classList.add('stamp');
     btn.append(stampPreview(st));
     const label = document.createElement('span');
     label.textContent = st.label;
     btn.append(label);
-    box.append(btn);
-  }
-  root.append(box);
+  });
   selectBrush(ITEMS[0]);
+  wirePaletteResize();
+  placePalette();
+}
+
+// Tiles keep their own x,y. Dragging one pushes aside only the tiles it crowds, and on release it
+// settles so there is a gap on each side. Dropping on the board paints instead.
+let paletteDrag = null;
+
+function placePalette() {
+  const probe = document.querySelector('#palette .pal-grid');
+  if (probe && probe.clientWidth < 40) {
+    requestAnimationFrame(placePalette);
+    return;
+  }
+  const saved = savedPalettePlaces();
+  for (const box of document.querySelectorAll('#palette .pal-grid, #palette .pal-stamps')) {
+    const rows = saved[box.dataset.group];
+    const items = [...box.querySelectorAll('.pal-item')];
+    const width = box.clientWidth;
+    const by = new Map(Array.isArray(rows) ? rows.map((row) => [row.key, row]) : []);
+    const known = items.length > 0 && items.every((el) => by.has(el.dataset.key));
+    if (!known) {
+      layoutGroup(box);
+      continue;
+    }
+    let overflow = false;
+    for (const el of items) {
+      const spot = by.get(el.dataset.key);
+      el.style.transition = 'none';
+      el.style.left = `${spot.x}px`;
+      el.style.top = `${spot.y}px`;
+      if (spot.x + el.offsetWidth > width + 1) overflow = true;
+    }
+    if (overflow) {
+      fitGroup(box);
+      continue;
+    }
+    const height = Math.max(...items.map((el) => (parseFloat(el.style.top) || 0) + el.offsetHeight));
+    box.style.height = `${height}px`;
+    requestAnimationFrame(() => {
+      for (const el of items) el.style.transition = '';
+    });
+  }
+}
+
+const PAL_GAP = 8;
+
+/** First visit only: a loose starting pile. Later moves never call this, so nothing snaps back into rows. */
+function layoutGroup(box) {
+  const width = Math.max(1, box.clientWidth);
+  const tiles = [...box.querySelectorAll('.pal-item')].map((el) => ({ el, w: el.offsetWidth, h: el.offsetHeight, x: 0, y: 0 }));
+  const height = packAround(width, tiles, null, PAL_GAP);
+  box.style.height = `${Math.max(height, 36)}px`;
+  for (const tile of tiles) {
+    tile.el.style.transition = 'none';
+    tile.el.style.left = `${Math.round(tile.x)}px`;
+    tile.el.style.top = `${Math.round(tile.y)}px`;
+  }
+  requestAnimationFrame(() => {
+    for (const tile of tiles) tile.el.style.transition = '';
+  });
+}
+
+/**
+ * Push tiles apart from where they already are. `focus` is the tile being dragged: while `hold` is
+ * set it stays at focus.x/y and the others give way; otherwise it settles into the gap as well.
+ */
+function easeGroup(box, homes, focus, hold) {
+  const width = Math.max(1, box.clientWidth);
+  const tiles = [];
+  for (const [el, home] of homes) {
+    if (focus && el === focus.el) continue;
+    tiles.push({ el, w: el.offsetWidth, h: el.offsetHeight, x: home.x, y: home.y });
+  }
+  if (focus) tiles.push(focus);
+  const height = makeRoom(width, tiles, focus, PAL_GAP, hold);
+  box.style.height = `${Math.max(height, 36)}px`;
+  for (const tile of tiles) {
+    if (!tile.el || tile.el.classList.contains('pal-floating')) continue;
+    tile.el.style.left = `${Math.round(tile.x)}px`;
+    tile.el.style.top = `${Math.round(tile.y)}px`;
+  }
+  return focus;
+}
+
+/** Keep saved places inside a narrower pane without packing them back into rows. */
+function fitGroup(box) {
+  const width = Math.max(1, box.clientWidth);
+  const tiles = [...box.querySelectorAll('.pal-item')].filter((el) => !el.classList.contains('pal-floating')).map((el) => ({
+    el,
+    w: el.offsetWidth,
+    h: el.offsetHeight,
+    x: parseFloat(el.style.left) || 0,
+    y: parseFloat(el.style.top) || 0,
+  }));
+  const height = makeRoom(width, tiles, null, PAL_GAP, false);
+  box.style.height = `${Math.max(height, 36)}px`;
+  for (const tile of tiles) {
+    tile.el.style.left = `${Math.round(tile.x)}px`;
+    tile.el.style.top = `${Math.round(tile.y)}px`;
+  }
+}
+
+function startPaletteDrag(e, node, item) {
+  if (e.button !== 0 || paletteDrag) return;
+  selectBrush(item);
+  try {
+    node.setPointerCapture(e.pointerId);
+  } catch {
+    /* the pointer is already gone */
+  }
+  e.preventDefault();
+  paletteDrag = {
+    node,
+    box: node.parentElement,
+    item,
+    pointer: e.pointerId,
+    x: e.clientX,
+    y: e.clientY,
+    lifted: false,
+  };
+  window.addEventListener('pointermove', onPaletteMove, true);
+  window.addEventListener('pointerup', onPaletteUp, true);
+  window.addEventListener('pointercancel', onPaletteUp, true);
+  window.addEventListener('keydown', onPaletteKey);
+}
+
+function onPaletteKey(e) {
+  if (e.key === 'Escape' && paletteDrag) {
+    e.preventDefault();
+    finishPaletteDrag(null, false);
+  }
+}
+
+function onPaletteMove(e) {
+  const drag = paletteDrag;
+  if (!drag || e.pointerId !== drag.pointer) return;
+  if (!drag.lifted) {
+    if ((e.clientX - drag.x) ** 2 + (e.clientY - drag.y) ** 2 < 16) return;
+    liftPaletteTile(drag, e);
+  }
+  movePaletteTile(drag, e);
+}
+
+function liftPaletteTile(drag, e) {
+  drag.lifted = true;
+  const rect = drag.node.getBoundingClientRect();
+  drag.grabX = e.clientX - rect.left;
+  drag.grabY = e.clientY - rect.top;
+  drag.w = rect.width;
+  drag.h = rect.height;
+  drag.home = [...drag.box.querySelectorAll('.pal-item')].map((el) => ({ el, left: el.style.left, top: el.style.top }));
+  drag.boxHeight = drag.box.style.height;
+  drag.homes = new Map(drag.home.map((row) => [row.el, { x: parseFloat(row.left) || 0, y: parseFloat(row.top) || 0 }]));
+  drag.node.classList.add('pal-floating');
+  drag.node.style.width = `${rect.width}px`;
+  drag.node.style.left = `${rect.left}px`;
+  drag.node.style.top = `${rect.top}px`;
+  document.body.classList.add('pal-dragging');
+}
+
+function movePaletteTile(drag, e) {
+  const pane = $('palette-box');
+  const paneRect = pane.getBoundingClientRect();
+  if (e.clientY < paneRect.top + 28) pane.scrollTop -= 12;
+  else if (e.clientY > paneRect.bottom - 28) pane.scrollTop += 12;
+  const boxRect = drag.box.getBoundingClientRect();
+  const localX = e.clientX - drag.grabX - boxRect.left;
+  const localY = e.clientY - drag.grabY - boxRect.top;
+  const over = e.clientX >= boxRect.left && e.clientX <= boxRect.right && e.clientY >= boxRect.top && e.clientY <= boxRect.bottom;
+  drag.over = over;
+  if (over) {
+    const focus = { el: drag.node, w: drag.w, h: drag.h, x: localX, y: localY };
+    easeGroup(drag.box, drag.homes, focus, true);
+    drag.landX = focus.x;
+    drag.landY = focus.y;
+    drag.node.style.left = `${boxRect.left + focus.x}px`;
+    drag.node.style.top = `${boxRect.top + focus.y}px`;
+  } else {
+    drag.node.style.left = `${e.clientX - drag.grabX}px`;
+    drag.node.style.top = `${e.clientY - drag.grabY}px`;
+    for (const [el, home] of drag.homes) {
+      if (el === drag.node) continue;
+      el.style.left = `${home.x}px`;
+      el.style.top = `${home.y}px`;
+    }
+    drag.box.style.height = drag.boxHeight;
+  }
+  const board = canvas.getBoundingClientRect();
+  const overBoard = S.mode === 'edit' && e.clientX >= board.left && e.clientX <= board.right && e.clientY >= board.top && e.clientY <= board.bottom;
+  S.hover = overBoard ? cellAt(e) : null;
+}
+
+function onPaletteUp(e) {
+  const drag = paletteDrag;
+  if (!drag || (e.pointerId !== undefined && e.pointerId !== drag.pointer)) return;
+  const board = canvas.getBoundingClientRect();
+  const overBoard = drag.lifted && S.mode === 'edit' && e.clientX >= board.left && e.clientX <= board.right && e.clientY >= board.top && e.clientY <= board.bottom;
+  const keep = drag.lifted && drag.over && !overBoard;
+  finishPaletteDrag(e, keep);
+  if (overBoard) {
+    selectBrush(drag.item);
+    const [c, r] = cellAt(e);
+    const before = snapshot();
+    if (drag.item.kind === 'stamp') placeStamp(drag.item, c, r);
+    else paintBrush(c, r);
+    commit(before);
+  }
+}
+
+function finishPaletteDrag(e, keep) {
+  const drag = paletteDrag;
+  if (!drag) return;
+  paletteDrag = null;
+  window.removeEventListener('pointermove', onPaletteMove, true);
+  window.removeEventListener('pointerup', onPaletteUp, true);
+  window.removeEventListener('pointercancel', onPaletteUp, true);
+  window.removeEventListener('keydown', onPaletteKey);
+  document.body.classList.remove('pal-dragging');
+  S.hover = null;
+  if (!drag.lifted) return;
+  if (drag.node.hasPointerCapture(drag.pointer)) {
+    try { drag.node.releasePointerCapture(drag.pointer); } catch { /* already released */ }
+  }
+  drag.node.classList.remove('pal-floating');
+  drag.node.style.width = '';
+  drag.node.style.position = '';
+  if (keep) {
+    drag.node.style.transition = 'none';
+    const focus = { el: drag.node, w: drag.node.offsetWidth, h: drag.node.offsetHeight, x: drag.landX, y: drag.landY };
+    easeGroup(drag.box, drag.homes, focus, false);
+    requestAnimationFrame(() => { drag.node.style.transition = ''; });
+    savePalettePlaces();
+    return;
+  }
+  for (const row of drag.home) {
+    row.el.style.transition = 'none';
+    row.el.style.left = row.left;
+    row.el.style.top = row.top;
+  }
+  drag.box.style.height = drag.boxHeight;
+  requestAnimationFrame(() => {
+    for (const row of drag.home) row.el.style.transition = '';
+  });
+}
+
+function relayoutPalette() {
+  for (const box of document.querySelectorAll('#palette .pal-grid, #palette .pal-stamps')) fitGroup(box);
+}
+
+function wirePaletteResize() {
+  const box = $('palette-box');
+  const handle = $('palette-resize');
+  if (!handle || handle.dataset.wired) return;
+  handle.dataset.wired = '1';
+  const saved = Number(localStorage.getItem(PAL_WIDTH_KEY));
+  if (saved >= 160 && saved <= 640) box.style.width = `${saved}px`;
+  handle.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    handle.classList.add('dragging');
+    const startX = e.clientX;
+    const startW = box.getBoundingClientRect().width;
+    const move = (ev) => {
+      const w = Math.max(160, Math.min(640, Math.round(startW + ev.clientX - startX)));
+      box.style.width = `${w}px`;
+      relayoutPalette();
+    };
+    const up = () => {
+      handle.classList.remove('dragging');
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      localStorage.setItem(PAL_WIDTH_KEY, String(Math.round(box.getBoundingClientRect().width)));
+      savePalettePlaces();
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  });
 }
 
 function selectBrush(item) {
@@ -790,7 +1167,7 @@ function scheduleCheck() {
   if (!S.server) return;
   checkTimer = setTimeout(async () => {
     try {
-      const res = await call('check', 'POST', { text: serializeLevel(text(), S.name, S.title) });
+      const res = await call('check', 'POST', { text: levelText(), name: S.name });
       S.serverIssues = [...res.errors.map((m) => ({ msg: m, level: 'error' })), ...res.problems.map((m) => ({ msg: m, level: 'warn' }))];
       renderIssues();
     } catch {
@@ -1222,12 +1599,15 @@ function updateButtons() {
   $('undo').disabled = !S.undo.length;
   $('redo').disabled = !S.redo.length;
   $('dirty').hidden = !isDirty();
+  updateCart();
   renderIssues();
 }
 
 function syncForm() {
   $('name').value = S.name;
   $('title').value = S.title;
+  $('number').value = S.number;
+  $('cart').checked = S.cart;
   refreshLevelSelect();
   updateButtons();
 }
@@ -1238,7 +1618,7 @@ function refreshLevelSelect() {
   for (const lv of S.levels) {
     const o = document.createElement('option');
     o.value = lv.name;
-    o.textContent = `${lv.index}. ${lv.name}${lv.title ? ` - ${lv.title}` : ''}`;
+    o.textContent = `${lv.number ?? lv.index}: ${lv.name}${lv.title ? ` - ${lv.title}` : ''}${lv.cart ? ' [cart]' : ''}`;
     sel.append(o);
   }
   if (!S.levels.some((l) => l.name === S.name)) {
@@ -1285,6 +1665,8 @@ function newLevel() {
   setGridFromRows(blankRows());
   S.name = name;
   S.title = '';
+  S.number = String(nextNumber());
+  S.cart = false;
   S.loaded = null;
   S.undo = [];
   S.redo = [];
@@ -1299,6 +1681,8 @@ function duplicateLevel() {
   if (!name) return;
   if (!NAME_RE.test(name)) return toast('A level name is lowercase letters, digits and underscores, starting with a letter.', 'error');
   S.name = name;
+  S.number = String(nextNumber());
+  S.cart = false;
   S.loaded = null;
   changed();
   syncForm();
@@ -1317,9 +1701,15 @@ async function save() {
     toast('A level name is lowercase letters, digits and underscores, starting with a letter.', 'error');
     return false;
   }
+  S.number = $('number').value.trim();
+  const problem = metaProblem();
+  if (problem) {
+    toast(`Cannot save yet: ${problem}`, 'error');
+    return false;
+  }
   const exists = S.levels.some((l) => l.name === S.name);
   if (exists && S.loaded === null && !confirm(`${S.name} already exists in the game. Replace it?`)) return false;
-  const body = serializeLevel(text(), S.name, S.title);
+  const body = levelText();
   try {
     const res = await call(`level/${S.name}`, 'PUT', { text: body });
     S.loaded = body;
@@ -1327,7 +1717,7 @@ async function save() {
     localStorage.removeItem(DRAFT_KEY);
     await refreshLevels();
     syncForm();
-    toast(`Saved ${res.path} as map ${res.index}. Run \`task build\` (or press "Run in emulator") to play it.`);
+    toast(`Saved ${res.path} as level ${S.number}, map ${res.index}. Run \`task build\` (or press "Run in emulator") to play it.`);
     return true;
   } catch (e) {
     toast(`Not saved: ${e.message}`, 'error');
@@ -1346,12 +1736,123 @@ async function runInEmulator() {
 }
 
 function download() {
-  const body = serializeLevel(text(), $('name').value.trim() || S.name, $('title').value.trim());
+  const body = serializeLevel(text(), $('name').value.trim() || S.name, $('title').value.trim(), { number: numberOf(), cart: S.cart });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([body], { type: 'text/plain' }));
   a.download = `${$('name').value.trim() || S.name}.txt`;
   a.click();
   URL.revokeObjectURL(a.href);
+}
+
+// ------------------------------------------------------------------------------------------------
+// make a disk: the page fills in the program web/data/disk.json (tools/lvpack.py's template) with the levels picked, as
+// tools/lvpack.py and tools/mkatr.py would (web/diskbuild.mjs; tests/js/disk.test.mjs checks they make the same disk).
+
+let diskTemplate = null;
+let diskPicked = null; // Set of level names; null until the dialog is first opened
+
+/** Every level the disk could have: the saved ones and the one open here (as it is on the board), with the sizes the disk takes. */
+function diskEntries() {
+  const titles = new Map(S.levels.map((l) => [l.name, l.title]));
+  return levelEntries().map((e) => {
+    const mine = e.name === S.name;
+    return { ...e, title: mine ? S.title : titles.get(e.name) || '', mine, bad: mine ? S.compiled.errors.length > 0 : !Number.isFinite(e.size) };
+  }).sort(compareLevels);
+}
+
+function diskStatusText(now, entries) {
+  const picked = entries.filter((e) => diskPicked.has(e.name));
+  const numbers = new Set();
+  for (const e of picked) {
+    if (numbers.has(e.number)) return `${e.name} and another level are both number ${e.number}: give one a different number.`;
+    numbers.add(e.number);
+  }
+  if (!now.ok) return `Does not fit: ${now.reason}.`;
+  if (!picked.length) return 'Pick at least one level.';
+  return `${now.count} level${now.count === 1 ? '' : 's'}, ${now.bytes} of ${now.room} bytes of the room for levels (at most ${diskTemplate.max} levels).`;
+}
+
+function renderDisk() {
+  const box = $('disk-levels');
+  box.textContent = '';
+  const entries = diskEntries();
+  for (const name of [...diskPicked]) if (!entries.some((e) => e.name === name && !e.bad)) diskPicked.delete(name);
+  const sizes = (extra) => entries.filter((e) => diskPicked.has(e.name) || e === extra).map((e) => e.size);
+  const now = diskStatus(diskTemplate, sizes(null));
+  for (const e of entries) {
+    const row = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = diskPicked.has(e.name);
+    const withIt = diskStatus(diskTemplate, sizes(e));
+    input.disabled = e.bad || (!input.checked && !withIt.ok);
+    row.className = `disk-row${input.disabled ? ' off' : ''}`;
+    row.title = e.bad ? 'This level has problems the game would refuse: fix them first.' : input.disabled ? `No room for it on the disk: ${withIt.reason}.` : '';
+    input.addEventListener('change', () => {
+      if (input.checked) diskPicked.add(e.name);
+      else diskPicked.delete(e.name);
+      renderDisk();
+    });
+    const label = document.createElement('span');
+    label.textContent = `${e.number}: ${e.name}${e.title ? ` - ${e.title}` : ''}${e.mine && isDirty() ? ' (as edited here)' : ''}`;
+    const size = document.createElement('span');
+    size.className = 'size';
+    size.textContent = Number.isFinite(e.size) ? `${e.size} bytes` : '';
+    row.append(input, label, size);
+    box.append(row);
+  }
+  const text = diskStatusText(now, entries);
+  $('disk-status').textContent = text;
+  $('disk-status').className = /^\d+ level/.test(text) ? 'help tight' : 'help tight bad';
+  $('disk-make').disabled = !/^\d+ level/.test(text);
+}
+
+/** Tick levels in play order while they fit, starting from `want` (a predicate on entries). */
+function pickDisk(want) {
+  diskPicked = new Set();
+  const entries = diskEntries();
+  for (const e of entries) {
+    if (e.bad || !want(e)) continue;
+    const trial = entries.filter((x) => diskPicked.has(x.name) || x === e).map((x) => x.size);
+    if (diskStatus(diskTemplate, trial).ok) diskPicked.add(e.name);
+  }
+}
+
+async function openDisk() {
+  try {
+    diskTemplate = diskTemplate || (await call('disk'));
+  } catch (e) {
+    toast(`Cannot make a disk: ${e.message}`, 'error');
+    return;
+  }
+  if (!diskPicked) pickDisk(() => true);
+  renderDisk();
+  $('disk-dialog').showModal();
+}
+
+async function makeDisk() {
+  const chosen = diskEntries().filter((e) => diskPicked.has(e.name));
+  try {
+    const compiled = [];
+    for (const e of chosen) {
+      if (e.mine) {
+        compiled.push(S.compiled);
+        continue;
+      }
+      const c = compileLevel(parseLevelText((await call(`level/${e.name}`)).text).rows, tables);
+      if (c.errors.length) throw new Error(`${e.name}: ${c.errors[0].msg}`);
+      compiled.push(c);
+    }
+    const { atr } = buildDisk(diskTemplate, compiled);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([atr], { type: 'application/octet-stream' }));
+    a.download = 'atarigame.atr';
+    a.click();
+    URL.revokeObjectURL(a.href);
+    toast(`Made a disk with ${chosen.length} level${chosen.length === 1 ? '' : 's'} (${(atr.length / 1024).toFixed(0)} KB).`);
+  } catch (e) {
+    toast(`Could not make the disk: ${e.message}`, 'error');
+  }
 }
 
 function importFile(file) {
@@ -1374,6 +1875,21 @@ function wire() {
   $('run').addEventListener('click', runInEmulator);
   $('download').addEventListener('click', download);
   $('import').addEventListener('change', (e) => e.target.files[0] && importFile(e.target.files[0]));
+  $('disk-open').addEventListener('click', openDisk);
+  $('disk-close').addEventListener('click', () => $('disk-dialog').close());
+  $('disk-make').addEventListener('click', makeDisk);
+  $('disk-all').addEventListener('click', () => {
+    pickDisk(() => true);
+    renderDisk();
+  });
+  $('disk-none').addEventListener('click', () => {
+    diskPicked = new Set();
+    renderDisk();
+  });
+  $('disk-cart').addEventListener('click', () => {
+    pickDisk((e) => e.cart);
+    renderDisk();
+  });
   $('undo').addEventListener('click', undo);
   $('redo').addEventListener('click', redo);
   $('play').addEventListener('click', () => (S.mode === 'play' ? stopPlay() : startPlay(false)));
@@ -1396,6 +1912,16 @@ function wire() {
   });
   $('title').addEventListener('input', () => {
     S.title = $('title').value.trim();
+    saveDraft();
+    updateButtons();
+  });
+  $('number').addEventListener('input', () => {
+    S.number = $('number').value.trim();
+    saveDraft();
+    updateButtons();
+  });
+  $('cart').addEventListener('change', () => {
+    S.cart = $('cart').checked;
     saveDraft();
     updateButtons();
   });
@@ -1522,6 +2048,7 @@ async function boot() {
   }
   S.server = !staticCopy;
   tables = makeTables(api);
+  S.cartLimits = api.cart || null;
   atlas = new Atlas(api);
   sprites = api.sprites.map((s) => ({ rows: s.rows, eyes: s.eyes, thirdPx: s.thirdPx }));
   ctx = canvas.getContext('2d');
@@ -1540,6 +2067,7 @@ async function boot() {
   window.addEventListener('focus', refreshSprites);
   document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && refreshSprites());
   S.name = nextName();
+  S.number = String(nextNumber());
   setGridFromRows(blankRows());
   S.compiled = compileLevel(text(), tables);
   let draft = null;

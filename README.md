@@ -169,6 +169,9 @@ task editor       # the drag-and-drop level editor in your browser (see "Level e
 task test         # asset-tool tests + headless game tests (about 12 minutes)
 task build-cart   # build build/atarigame.car (and .rom), the 128 KB cartridge (see "The cartridge")
 task run-cart     # build it and start it in atari800
+task build-cart LEVELS=level1,level4   # a cartridge with just those levels (they are still played by level number)
+task build-disk   # build build/atarigame.atr, a 90 KB disk with every level (see "The disk")
+task run-disk     # build it and boot it in atari800
 task --list
 ```
 
@@ -200,6 +203,80 @@ raised. `task build-cart-test` builds the same cartridge with the joystick read 
 `ATARI_IMAGE=build/atarigame-cart-test.car ATARI_LABELS=build/cart-test/game.lbl python3 -m unittest tests.test_game`, and
 `tests/test_cart.py` checks the packing, the ROM and that every level comes out of its bank intact.
 
+## The disk
+
+`task build-disk` makes `build/atarigame.atr`, a 90 KB single density disk holding the game as `AUTORUN.SYS` in DOS 2's file system, with
+**every** level in `assets/levels/` (`task build-disk DISK_LEVELS=level1,level3` for just those). It is the same game as the `.xex`; only
+the layout differs, because DOS lives at `$0700-$1CFF` and nothing may load below `$2000` (`cfg/atari-disk.cfg`, `ca65 -D DISK`):
+
+| | `.xex` | disk |
+| --- | --- | --- |
+| maps | `$0700-$1EDF`, with the level tables | in free memory (see below); the tables are at `$7800` |
+| RAM of slides, blades, buttons | `$1EE0-$1FFF` | `$6900-$6A1F` |
+| BASIC | out (the emulator is started with `-nobasic`) | the game switches it off itself (`PORTB` bit 1, `BASICF`) |
+
+**The levels are not assembled into the disk's program.** `ca65` and `ld65` leave it with no maps, only room for them: `LVTAB` at
+`$7800` holds the tables that say which maps there are and where (13 tables of `LEVEL_MAX` = 32 bytes, and `wrap_tab`: how many maps, and
+how many the attract mode plays), and three areas of free memory hold the maps: the rest of `$7800-$7FFF`, `$A800-$B34F` above the title
+song, and whatever is left after the code up to the character set at `$6000`. `tools/lvpack.py` packs the levels into those areas in
+level number order (none is split between two areas), fills in the tables and writes the `.xex`; it also writes
+`build/disk/template.json`, the program, the boot sectors and where the tables and areas are. That leaves room for about 20 levels (up to 32
+by the tables); the packer says if they do not fit.
+
+### Making a disk in the browser
+
+Because only the tables and the maps differ between disks, the editor can make one with no server and no assembler. **Make a disk...** in
+its side panel (also on the published GitHub Pages copy) lists the levels, in number order, with how much room each takes; tick the ones you
+want (a level that would no longer fit can't be ticked) and **Download disk (.atr)**. `web/diskbuild.mjs` does in the page what `lvpack.py`
+and `mkatr.py` do, from `template.json` (served as `/api/disk`, and copied to `web/data/disk.json` by `tools/export_pages.py`, which needs
+`task build-disk` to have run). The level you have open is included as it is on the board, saved or not. `tests/js/disk.test.mjs` builds
+the same disks with the Python tools and compares every byte, and `tests/test_disk.py` boots disks with all, two and one of the levels in
+atari800.
+
+There are two ways to boot it:
+
+- **On its own** (`task build-disk`): the disk's boot sectors are `tools/diskboot.s`, a loader that follows the sector chain of `AUTORUN.SYS`
+  as DOS would and starts the game. No DOS is on it. (Loading is about 172 sectors, like any 21 KB program.)
+- **On a DOS disk of yours** (`task build-disk DOS=dos25.atr`): the game is added to a copy of a DOS 2.0 / 2.5 disk as `AUTORUN.SYS`
+  (replacing one that is there), and DOS loads it at boot. DOS itself is not part of this repository; give `DOS=` any 90 KB or 130 KB
+  `.atr` that has `DOS.SYS` on it. `mkatr.py` refuses a program that would load below `$2000`.
+
+`tools/mkatr.py` is the packer (`Disk.add_file`, `read_file`, `delete`: DOS 2's VTOC at sector 360, directory at 361-368, 125 data bytes
+a sector). `task build-disk-test` builds the disk with its joystick in RAM; `ATARI_IMAGE=build/atarigame-disk-test.atr
+ATARI_LABELS=build/disk-test/atarigame.lbl python3 -m unittest tests.test_game` runs the emulator tests on it, and `tests/test_disk.py`
+checks the file system (read back by a second reader), `--base`, the boot loader (atari800 boots the disk through the real OS, then every
+segment is compared with the `.xex` and every level is played into) and the level areas. Real drives, and DOS booting it, have not
+been tried.
+
+### Level numbers and the cartridge's levels
+
+Every level file says where it comes in the game and whether the cartridge has it, in two comment lines after the first line:
+
+```
+#! number: 3
+#! cart: yes
+```
+
+- **`number`** is 0 to 999.99 (at most two decimals, so `2.5` fits between 2 and 3). **The disk, the `.xex` and the cartridge all play
+  their levels from the lowest number to the highest** (ties by file name). Without the line the level takes the last number in its file
+  name (`level12` is 12; no digits is 999). Two levels may not share a number.
+- **`cart`** is `yes` or `no` (default `no`). The disk and the `.xex` always have every level; the cartridge has the levels marked `yes`.
+
+```sh
+task build-cart                          # the levels marked "cart: yes"
+task build-cart LEVELS=level1,level4,level5   # just these three, whatever their flags say
+task build-cart-test LEVELS=level5,level2     # the same for the test image
+```
+
+`LEVELS` is a comma separated list of file names in `assets/levels/` (with or without `.txt`); naming a level that does not exist, twice,
+or none is an error. The levels it picks still play by number. It is `python3 tools/build_assets.py --cart-levels NAMES` underneath, which
+writes `src/gen/levels_cart.inc` for the cartridge and `levels.inc` with all levels for the `.xex`. (Run `task
+build-cart` with no `LEVELS` again to go back to the marked levels; it always regenerates the file.)
+
+**What fits.** The cartridge has ten 8 KB banks for level data, and a level is never split between two banks; the game also keeps each
+level's tables in RAM (18 bytes a level, so at most 133 levels). The asset tool stops the cartridge build, and the editor will not tick
+"In cartridge" (or save a level that is ticked), when the marked levels would not fit. The editor shows how full the cartridge is.
+
 ## Layout
 
 | Path | What |
@@ -209,20 +286,22 @@ raised. `task build-cart-test` builds the same cartridge with the joystick read 
 | `assets/palette.txt` | The row hues, grey, white, ice blue, score row and background colours as Atari colour bytes, and Mr. Bubble's `player` and `eyes` colours (his third colour is `ice`). Generates `src/gen/palette.inc` (`PAL_PLAYER`, `PAL_EYES`, `PAL_ICE`); the editor gets them through `/api/tiles`. |
 | `assets/font.txt` | 3x5 text font (A-Z, 0-9, `- ! ? :`). Ids: digits 16-25, letters 32-57, others from 58. |
 | `assets/sprites.txt` | Mr. Bubble's 13 frames (8x16): stand (front, looking right, looking left), lean right and left, squash (front, right, left), stretch (front, right, left) and two pop frames. `#` is body (Player 0, pink), `e` is an eye (Player 3, white, shown only where the body has no pixel), `o` is the third colour (the four missiles as a fifth sprite, behind both, so it shows through their holes; any single pixel: the pupils and the grin). `.` is nothing. |
-| `assets/levels/*.txt` | 40x24 maps, played in name order. `#` platform, `W` wall, `H` ladder, `*` item, `^` spike, `D` exit door, `@` start, `p` peg, `q` laser peg, `r` `l` `u` `d` sliding platforms, plus the factory parts below. Row 0 is the score row. |
+| `assets/levels/*.txt` | 40x24 maps, played in `#! number:` order (see "Level numbers"). `#` platform, `W` wall, `H` ladder, `*` item, `^` spike, `D` exit door, `@` start, `p` peg, `q` laser peg, `r` `l` `u` `d` sliding platforms, plus the factory parts below. Row 0 is the score row. |
 | `assets/splash.txt` | The title picture: 160x176 pixels, one character `0`-`3` per pixel (ANTIC mode E, four colours), editable by hand. Generates `src/gen/splash.inc`. `assets/splash-source.webp` is the picture it was made from. |
 | `tools/make_splash.py` | One-off converter (needs Pillow, not part of the build) from a picture to `assets/splash.txt`, plus `--show` to draw a preview PNG of a `splash.txt` (no Pillow). |
 | `assets/screens/*.txt` | Full-screen text maps (`title`, `gameover`). Letters/digits come from the font; a lowercase letter is the same glyph in the second text colour; `#` `*` `^` are tiles. Comments start with `#!`. |
 | `tools/build_assets.py` | Validates the assets and generates `src/gen/*.inc` (charset with the font merged in, `.charmap` so `.byte "TEXT"` works, the tile flags table, the chutes' thread, sprites, levels with their pegs and level tables, screens). |
 | `tools/mkxex.py` | Packs the linker output into an Atari `.xex` with a RUNAD. |
 | `tools/mkcart.py`, `tools/cartboot.s` | Pack the cartridge build into banks and a `.car` (with the boot stub). See "The cartridge". |
+| `tools/lvpack.py`, `web/diskbuild.mjs` | Put levels into the disk build's free memory and level tables (Python for `task build-disk`, JavaScript for the editor's "Make a disk"; same bytes). See "The disk". |
+| `tools/mkatr.py`, `tools/diskboot.s` | Pack the disk build into an `.atr` (DOS 2's file system, as `AUTORUN.SYS`) with a boot loader, or onto a DOS disk of yours. See "The disk". |
 | `tools/headless.py` | Runs the game in atari800's monitor with no window, frame by frame, for tests. |
 | `cfg/` | ld65 memory layouts (normal and TEST). |
 | `tools/levelcheck.py` | Static reachability check for maps (`task check-levels`). |
 | `tools/render_level.py` | Draws a compiled level (end caps and all) to a PNG: `python3 tools/render_level.py assets/levels/level4.txt out.png --scale 7`. |
 | `tools/editor_server.py` | The small local web server behind the level and sprite editors: serves `web/`, reads and writes `assets/levels/`, `assets/sprites.txt` and Mr. Bubble's colours in `assets/palette.txt`. |
 | `web/` | The level editor (plain ES modules, no build step): `editor.mjs` (the page), `model.mjs` (level text and compiling), `engine.js` (the game's rules in JavaScript, for test play), `render.js`, `palette.js`. The sprite editor is `sprites.html` + `sprites.js` (the page) and `spritemodel.js` (parsing, writing, undo, the preview cycles). |
-| `tests/` | `test_assets.py` (asset validation, tile flags, end caps, pegs), `test_game.py` (plays the real 6502 code), `test_factory.py` (each factory part and its end caps), `test_levelcheck.py`, `test_editor_server.py` (levels and sprites), `test_engine.py` (the editor's engine against the game in the emulator), `test_js.py` + `tests/js/` (node tests of the editor code), `test_cart.py` (the cartridge: packing, ROM, every level out of its bank). |
+| `tests/` | `test_assets.py` (asset validation, tile flags, end caps, pegs), `test_game.py` (plays the real 6502 code), `test_factory.py` (each factory part and its end caps), `test_levelcheck.py`, `test_editor_server.py` (levels and sprites), `test_engine.py` (the editor's engine against the game in the emulator), `test_js.py` + `tests/js/` (node tests of the editor code), `test_cart.py` (the cartridge: packing, ROM, every level out of its bank, choosing levels), `test_disk.py` (the disk: file system, boot loader, every level). |
 
 ## Factory parts
 
@@ -481,8 +560,9 @@ Build a level by dragging parts from the palette onto the board (or click a part
   map. Pegs, belts, ice, bombs, vanishing blocks, spikes, lives, death, spawn and clearing all work.
 - **Checks** on the right update as you edit: the problems that would stop the game accepting the level (no start, no
   items, a peg with nothing under it, a lone teleporter, a teleporter of both kinds, no room over a teleporter's first tile) and the `levelcheck` reachability warnings. Click one to find it on the board.
-- **Save to game** writes `assets/levels/<name>.txt` (only if the game's own asset tool accepts it). The level number is its
-  place in name order, so a new `levelN` joins the end. Then `task build` or `task run`, or press **Run in emulator**,
+- **Save to game** writes `assets/levels/<name>.txt` (only if the game's own asset tool accepts it). Set the **Level number** (the order the
+  levels are played in, on the disk and the cartridge) and tick **In cartridge** to put the level on the cartridge build: the box refuses
+  when no more levels would fit. A new level gets the next number after the last. Then `task build` or `task run`, or press **Run in emulator**,
   which saves, builds and opens the game on that map. Your unsaved work is also kept in the browser, so a closed tab does
   not lose it. **Download** and **Import** move level files by hand.
 
@@ -572,5 +652,6 @@ the player is a few pixels off from the floor (he should hover 2 lines above it)
 
 ## Memory map
 
+(The disk build keeps its maps at `$7800-$7FFF` and the RAM of slides, blades and buttons at `$6900-$6A1F`, and loads nothing below `$2000`: see "The disk".)
 `$0700-$1EDF` the level maps (zero-run packed, with each level's link tables; the ones that do not fit go to `$A800-$B34F` (`LEVELS_HI`), then follow the code, `LEVELS2`, from about `$53F9`; in the cartridge build this is a buffer holding the one level being played) · `$1EE0-$1FFF` the RAM of slides, blades, and buttons and falling parts · `$2000-$5FFF` code and data (sprites) · `$6000` character set (1 KB aligned) · `$6400` display lists (filled at startup) ·
 `$6500` screen (40x24) · `$8000-$9B8F` the title picture once unpacked · `$9C00` the title song (player, then the module at `$A400`: about 800 bytes, trimmed to what plays in the 10 s the title lasts) · `$B600` the packed picture · `$7000` player/missile area (2 KB aligned; the missiles, Mr. Bubble's third colour, at `$7300`; player 0 at `$7400`, the pegs are players 1 and 2 and Mr. Bubble's eyes player 3) · zero page `$80-$F7` · tables for timed tiles, pegs and belt animation at `$0600-$06DF` (the TEST build's joystick bytes are at `$06F0`) · the sliding platforms of the level now on screen at `$1EE0` · the blade list for the level now on screen at `$1F00`.

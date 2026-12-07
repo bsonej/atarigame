@@ -868,6 +868,58 @@ def link_layer(grid: list[str], layer: list[str] | None, slides: list[tuple[int,
     return out, problems
 
 
+# A level file's header may carry two lines for the build ('#!' lines are comments to everything else):
+#     #! number: 3      where the level comes in the game: every build plays its levels from the lowest number to the highest
+#     #! cart: yes      whether the cartridge has this level (the disk and the .xex always have every level)
+# Without a number the level takes the last number in its file name (level12 is 12; no digits is 999); without 'cart' it is left out.
+LEVEL_NUMBER_RE = re.compile(r"\d{1,3}(\.\d{1,2})?")  # 0 - 999.99, so a level can be slipped between two others (2.5)
+LEVEL_META_RE = re.compile(r"^#!\s*(number|cart)\s*:\s*(.*?)\s*$", re.IGNORECASE)
+DEFAULT_LEVEL_NUMBER = 999.0
+YES, NO = ("yes", "true", "1"), ("no", "false", "0")
+
+
+def default_number(name: str) -> float:
+    found = re.findall(r"\d+", name)
+    return float(found[-1]) if found and float(found[-1]) <= 999 else DEFAULT_LEVEL_NUMBER
+
+
+def level_meta(text: str, name: str, where: str | None = None) -> dict:
+    """The number and the cartridge flag of a level file's text: {"number", "cart", "numbered"} (numbered: the file says so)."""
+    where = where or f"{name}.txt"
+    meta = {"number": default_number(name), "cart": False, "numbered": False}
+    seen: set[str] = set()
+    for line in text.splitlines():
+        m = LEVEL_META_RE.match(line.strip())
+        if not m:
+            continue
+        key, value = m.group(1).lower(), m.group(2)
+        if key in seen:
+            raise AssetError(f"{where}: '#! {key}:' is there twice")
+        seen.add(key)
+        if key == "number":
+            if not LEVEL_NUMBER_RE.fullmatch(value):
+                raise AssetError(f"{where}: '#! number: {value}' is not a number from 0 to 999.99 (at most two decimals)")
+            meta["number"], meta["numbered"] = float(value), True
+        else:
+            if value.lower() not in YES + NO:
+                raise AssetError(f"{where}: '#! cart: {value}' should say yes or no")
+            meta["cart"] = value.lower() in YES
+    return meta
+
+
+def format_number(n: float) -> str:
+    return f"{n:g}"
+
+
+def name_key(name: str) -> list:
+    return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", name)]
+
+
+def level_key(lv: dict) -> tuple:
+    """How levels are ordered: by number, and by file name among equal numbers."""
+    return (lv["number"], name_key(lv["name"]))
+
+
 def parse_level(path: Path, tile_chars: dict[str, int], solid_bytes: set[int] | None = None,
                 caps: dict[int, dict[str, int]] | None = None, text: str | None = None,
                 dots: dict[int, int] | None = None, door: tuple[int, ...] | None = None,
@@ -879,6 +931,7 @@ def parse_level(path: Path, tile_chars: dict[str, int], solid_bytes: set[int] | 
     solid_bytes = solid_bytes if solid_bytes is not None else {1}
     if text is None:
         text = path.read_text(encoding="utf-8")
+    meta = level_meta(text, path.stem, str(path))
     grid = [line.rstrip("\n") for line in text.splitlines() if line.strip() and not _is_comment(line)]
     # Lines starting with '#' are map rows (walls); header comments start with '# '.
     grid, layer = split_links(grid)
@@ -962,7 +1015,8 @@ def parse_level(path: Path, tile_chars: dict[str, int], solid_bytes: set[int] | 
     if twins:
         data = apply_twins(data, twins)
     data += [0] * (LEVEL_BYTES - len(data))
-    return {"name": path.stem, "data": data, "spawn": spawn, "items": stars + ndots, "stars": stars, "dots": ndots,
+    return {"name": path.stem, "number": meta["number"], "cart": meta["cart"], "numbered": meta["numbered"],
+            "data": data, "spawn": spawn, "items": stars + ndots, "stars": stars, "dots": ndots,
             "doors": doors, "pegs": pegs, "blades": blades, "slides": slides,
             "buttons": link["buttons"], "links": link["links"], "gravs": link["gravs"], "linked": sorted(link["linked"])}
 
@@ -1136,6 +1190,26 @@ def render_levels(levels: list[dict], cap: int = LEVELS_CAP, hi_cap: int = LEVEL
     return "\n".join(out) + "\n"
 
 
+def select_levels(levels: list[dict], names: list[str]) -> list[dict]:
+    """The levels called ``names`` (file names, with or without .txt) out of ``levels`` (already in play order): the ones a
+    cartridge is built with when it is not left to the levels' own cart flags. They keep their play order, whatever order the names are in."""
+    by_name = {lv["name"]: lv for lv in levels}
+    wanted: list[str] = []
+    for raw in names:
+        name = raw.strip()
+        name = name[:-4] if name.endswith(".txt") else name
+        if not name:
+            continue
+        if name not in by_name:
+            raise AssetError(f"no level called {name!r} in assets/levels/ (there are: {', '.join(by_name)})")
+        if name in wanted:
+            raise AssetError(f"level {name!r} is listed twice")
+        wanted.append(name)
+    if not wanted:
+        raise AssetError("no levels selected")
+    return [lv for lv in levels if lv["name"] in wanted]
+
+
 # The cartridge (src/main.s with CART, tools/mkcart.py). The levels are not in RAM: each sits in a ROM bank (8 KB, seen at
 # $A000-$BFFF), and the game copies the one it needs into LEVEL_BUF when it starts that level. The tables are as if the
 # level were already there, so every routine that reads a level reads it from the buffer, as it does from $0700 without the
@@ -1143,22 +1217,58 @@ def render_levels(levels: list[dict], cap: int = LEVELS_CAP, hi_cap: int = LEVEL
 CART_BANK_SIZE = 0x2000
 CART_FIRST_LEVEL_BANK = 5      # banks 0 (boot), 1 (title song, picture, character set), 2-4 (the program) come first
 CART_LEVEL_BANKS = 10          # banks 5-14; bank 15 is a second copy of the boot bank
+# The tables of the levels (LEVEL_TABLES bytes each, and 5 more that say which bank, where in it and how long) are in RAM, in the
+# read-only data after the code: the 16 KB at $2000 have room for this many bytes of them (the program takes the rest, with some
+# left over to grow into: tests/test_cart.py checks it still fits).
+CART_TABLE_BYTES = LEVEL_TABLES + 5
+CART_TABLE_ROOM = 2400
+CART_MAX_LEVELS = min(255, CART_TABLE_ROOM // CART_TABLE_BYTES)   # (the level number the game counts is one byte)
+
+
+def cart_pack(sizes: list[int], names: list[str] | None = None) -> list[int]:
+    """The level bank (0-9) of each level when levels of these sizes go into banks in this order, none split between two banks.
+    Raises AssetError when they do not fit: too many levels for the tables, or no room left in the banks."""
+    if len(sizes) > CART_MAX_LEVELS:
+        raise AssetError(f"{len(sizes)} levels do not fit the cartridge: the game keeps a table entry of {CART_TABLE_BYTES} bytes for "
+                         f"each in RAM, which has room for {CART_MAX_LEVELS}")
+    banks: list[int] = []
+    bank, used = -1, CART_BANK_SIZE
+    for i, size in enumerate(sizes):
+        label = names[i] if names else f"level {i + 1}"
+        if size > CART_BANK_SIZE:
+            raise AssetError(f"{label} is {size} bytes: more than a cartridge bank holds")
+        if used + size > CART_BANK_SIZE:
+            bank, used = bank + 1, 0
+            if bank >= CART_LEVEL_BANKS:
+                raise AssetError(f"{len(sizes)} levels do not fit the cartridge's {CART_LEVEL_BANKS} level banks "
+                                 f"({label} is the first with no room)")
+        used += size
+        banks.append(bank)
+    return banks
+
+
+def cart_fits(sizes: list[int]) -> bool:
+    try:
+        cart_pack(sizes)
+    except AssetError:
+        return False
+    return True
+
+
+def cart_levels(levels: list[dict]) -> list[dict]:
+    """The levels marked ``#! cart: yes``, in play order (``levels`` already is)."""
+    return [lv for lv in levels if lv["cart"]]
 
 
 def render_levels_cart(levels: list[dict]) -> str:
     out = ["; Generated by tools/build_assets.py - do not edit. The cartridge's levels: one segment (LVB0, LVB1, ...) a bank."]
+    packed = cart_pack([level_size(lv) for lv in levels], [lv["name"] for lv in levels])
     banks: list[int] = []
-    bank, used = -1, CART_BANK_SIZE
-    for lv in levels:
-        size = level_size(lv)
-        if size > CART_BANK_SIZE:
-            raise AssetError(f"{lv['name']} is {size} bytes: more than a cartridge bank holds")
-        if used + size > CART_BANK_SIZE:
-            bank, used = bank + 1, 0
-            if bank >= CART_LEVEL_BANKS:
-                raise AssetError(f"{len(levels)} levels do not fit the cartridge's {CART_LEVEL_BANKS} level banks")
+    last = -1
+    for lv, bank in zip(levels, packed):
+        if bank != last:
             out.append(f'        .segment "LVB{bank}"')
-        used += size
+            last = bank
         banks.append(CART_FIRST_LEVEL_BANK + bank)
         out += _level_body(lv) + [f"{lv['name']}_end:"]
     names = [lv["name"] for lv in levels]
@@ -1516,7 +1626,7 @@ def render_splash(bitmap: list[list[int]]) -> str:
 
 
 def load_levels(assets: Path, tiles: list[dict]) -> list[dict]:
-    """Every level in assets/levels, parsed (in the order they are played)."""
+    """Every level in assets/levels, parsed, in the order they are played: by level number, lowest first."""
     chars = {t["char"]: t["byte"] for t in tiles if t["char"] is not None}
     solid_bytes = {t["byte"] for t in tiles if t["solid"]}
     paths = sorted((assets / "levels").glob("*.txt"), key=natural_key)
@@ -1527,10 +1637,34 @@ def load_levels(assets: Path, tiles: list[dict]) -> list[dict]:
     twins = twin_families(tiles)
     door = door_bytes(tiles)
     tele = teleport_bytes(tiles)
-    return [parse_level(p, chars, solid_bytes, caps, dots=dots, door=door, twins=twins, teleport=tele) for p in paths]
+    levels = [parse_level(p, chars, solid_bytes, caps, dots=dots, door=door, twins=twins, teleport=tele) for p in paths]
+    levels.sort(key=level_key)
+    for a, b in zip(levels, levels[1:]):
+        if a["number"] == b["number"]:
+            raise AssetError(f"{a['name']} and {b['name']} are both level number {format_number(a['number'])}: the numbers say what order "
+                             "the levels are played in, so each needs its own ('#! number:' in the file, or the Number field in the editor)")
+    return levels
 
 
-def build(root: Path, out: Path) -> None:
+def cart_include(levels: list[dict], names: list[str] | None) -> tuple[str, list[str], str | None]:
+    """The text of levels_cart.inc, the names of the levels in it and why it has none. The cartridge gets the levels that say
+    ``#! cart: yes`` unless ``names`` picks others; every level of both sorts is in the game's order (by number). When the flagged levels
+    cannot be had (none, or too many for the cartridge) the include is a ``.fatal`` that says so, so that only the cartridge build stops;
+    levels named on the command line are asked for, so there that is an error."""
+    try:
+        chosen = select_levels(levels, names) if names else cart_levels(levels)
+        if not chosen:
+            raise AssetError("no level is marked for the cartridge: tick 'In cartridge' in the level editor, or put '#! cart: yes' in the level files")
+        return render_levels_cart(chosen), [lv["name"] for lv in chosen], None
+    except AssetError as exc:
+        if names:
+            raise
+        return f'        .fatal "{str(exc).replace(chr(34), chr(39))}"\n', [], str(exc)
+
+
+def build(root: Path, out: Path, cart_levels: list[str] | None = None) -> tuple[list[str], str | None]:
+    """Write every generated include. The cartridge gets the levels marked for it (or ``cart_levels``, file names, instead); the .xex and
+    the disk always carry all of them. Returns the names of the cartridge's levels, and why it has none if it has none."""
     assets = root / "assets"
     tiles = parse_tiles(assets / "tiles.txt")
     font = parse_font(assets / "font.txt") if (assets / "font.txt").exists() else []
@@ -1552,24 +1686,31 @@ def build(root: Path, out: Path) -> None:
     (out / "font.inc").write_text(render_font_include(font))
     (out / "sprites.inc").write_text(render_sprites(frames))
     (out / "levels.inc").write_text(render_levels(levels))
-    (out / "levels_cart.inc").write_text(render_levels_cart(levels))
+    cart_text, cart_names, cart_problem = cart_include(levels, cart_levels)
+    (out / "levels_cart.inc").write_text(cart_text)
     (out / "screens.inc").write_text(render_screens(screens))
     if (assets / "splash.txt").exists():
         (out / "splash.inc").write_text(render_splash(parse_splash(assets / "splash.txt")))
+    return cart_names, cart_problem
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--root", default=".", help="project root (default: current directory)")
     ap.add_argument("--out", default="src/gen", help="output directory (default: src/gen)")
+    ap.add_argument("--cart-levels", default="", metavar="NAMES",
+                    help="comma separated level file names (level1,level4,...) for the cartridge instead of the levels marked '#! cart: yes' "
+                         "(they are played in level number order whatever order they are named in)")
     args = ap.parse_args(argv)
     root = Path(args.root)
     try:
-        build(root, root / args.out if not Path(args.out).is_absolute() else Path(args.out))
+        cart_names, cart_problem = build(root, root / args.out if not Path(args.out).is_absolute() else Path(args.out),
+                                         [n for n in args.cart_levels.split(",") if n.strip()] or None)
     except AssetError as exc:
         print(f"asset error: {exc}", file=sys.stderr)
         return 1
     print(f"assets built into {args.out}")
+    print(f"cartridge levels: {', '.join(cart_names)}" if cart_names else f"cartridge: cannot be built: {cart_problem}")
     return 0
 
 
