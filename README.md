@@ -277,6 +277,37 @@ build-cart` with no `LEVELS` again to go back to the marked levels; it always re
 level's tables in RAM (18 bytes a level, so at most 133 levels). The asset tool stops the cartridge build, and the editor will not tick
 "In cartridge" (or save a level that is ticked), when the marked levels would not fit. The editor shows how full the cartridge is.
 
+## Shared levels (the hosted editor)
+
+GitHub Pages is static, so the Pages copy of the editor can look and play but not save. `worker/` is a Cloudflare Worker that serves the same
+editor and answers the same `/api/` as `tools/editor_server.py`, with the levels in a D1 database:
+
+- **Anyone** who opens the editor can make a level, and edit and save any level that is not locked. **Everyone** can see every level.
+- A **locked** level can be seen, played and duplicated, but nobody can save over it. The six levels that come with the game (`assets/levels`)
+  are always locked; the worker lists them from `web/data/` and keeps the levels people make in D1 (`worker/migrations/`).
+- The same checks as the local editor apply on save (the level compiles, its number is its own, a level ticked for the cartridge fits). A
+  level number can't be shared, so people pick a free one. Last save wins when two people edit the same unlocked level.
+- **The lock page** is `/lockbox` on the hosted site. It is not linked from anywhere, but the repository is public, so the name is no secret:
+  what protects it is the admin passphrase (the `ADMIN_PASSPHRASE` secret, sent as a `Bearer` header, never a cookie). It lists every
+  level with a Locked box. After five wrong passphrases in ten minutes an address has to wait.
+- The sprite and colour editors and "Run in emulator" only work in the local editor.
+
+Set it up once (needs `wrangler login`):
+
+```sh
+cd worker
+wrangler d1 create atarigame                       # copy the database_id it prints into wrangler.jsonc
+wrangler d1 migrations apply atarigame --remote
+wrangler secret put ADMIN_PASSPHRASE               # the passphrase for /lockbox
+python3 ../tools/export_pages.py                   # refreshes web/data (needs `task build-disk` once); the worker serves it
+wrangler deploy
+```
+
+To try it on your machine: `echo 'ADMIN_PASSPHRASE=anything' > worker/.dev.vars`, `cd worker && wrangler d1 migrations apply atarigame --local &&
+wrangler dev` (or `task worker-dev`), then open http://localhost:8787/ and http://localhost:8787/lockbox. After changing levels, tiles or
+sprites, run `tools/export_pages.py` again and deploy again so the worker's copy of the built-in levels and tiles is current.
+`tests/js/worker.test.mjs` runs the API against SQLite.
+
 ## Layout
 
 | Path | What |

@@ -1,0 +1,22 @@
+// The hosted editor: this worker serves the editor (../web) and the levels API (/api/*) that the local editor server
+// (tools/editor_server.py) answers on your machine. Levels anyone makes go in the D1 database; see README.md, "Shared levels".
+{
+  "name": "atarigame",
+  "main": "src/index.mjs",
+  "compatibility_date": "2025-01-01",
+  "assets": {
+    "directory": "../web",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "atarigame",
+      // `wrangler d1 create atarigame` prints the real id; put it here before deploying
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "observability": { "enabled": true }
+}

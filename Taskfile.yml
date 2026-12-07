@@ -120,6 +120,13 @@ tasks:
       - python3 tools/lvpack.py {{.BUILD_DIR}}/disk-test -o {{.BUILD_DIR}}/disk-test/{{.NAME}}.xex --name {{.NAME}}
       - python3 tools/mkatr.py -o {{.BUILD_DIR}}/{{.NAME}}-disk-test.atr --workdir {{.BUILD_DIR}}/disk-test {{.BUILD_DIR}}/disk-test/{{.NAME}}.xex
 
+  worker-dev:
+    desc: Run the hosted (shared levels) editor locally on http://localhost:8787/ (the lock page is /lockbox; set ADMIN_PASSPHRASE in worker/.dev.vars)
+    dir: worker
+    cmds:
+      - wrangler d1 migrations apply atarigame --local
+      - wrangler dev
+
   run-disk:
     desc: Boot the disk in the atari800 emulator (XL/XE)
     deps: [build-disk]

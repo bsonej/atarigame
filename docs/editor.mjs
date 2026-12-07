@@ -26,6 +26,7 @@ const S = {
   number: '6', // where the level comes in the game (the box's text: it may be half typed)
   cart: false, // whether the cartridge build has this level
   cartLimits: null, // {bankSize, banks, maxLevels} from the server
+  hosted: false, // the shared editor on the web (worker/): levels are saved for everyone, and some are locked
   loaded: null, // the text on disk when the level was loaded or last saved ('' for a new one)
   levels: [],
   brush: null,
@@ -1599,8 +1600,28 @@ function updateButtons() {
   $('undo').disabled = !S.undo.length;
   $('redo').disabled = !S.redo.length;
   $('dirty').hidden = !isDirty();
+  updateLock();
   updateCart();
   renderIssues();
+}
+
+/** The saved level of this name, if it is locked: nobody can save over it (the server says no too). */
+function lockedLevel() {
+  const lv = S.levels.find((l) => l.name === S.name);
+  return lv && lv.locked ? lv : null;
+}
+
+function lockMessage(lv) {
+  return `${lv.name} is locked${lv.builtin ? ' (it comes with the game)' : ''}: you can look at it and play it, but not save over it. Duplicate it, or give it another file name, to save your own copy.`;
+}
+
+function updateLock() {
+  const lv = lockedLevel();
+  const note = $('lock-note');
+  note.hidden = !lv;
+  note.textContent = lv ? lockMessage(lv) : '';
+  $('save').disabled = !!lv;
+  $('run').hidden = S.hosted;
 }
 
 function syncForm() {
@@ -1618,7 +1639,7 @@ function refreshLevelSelect() {
   for (const lv of S.levels) {
     const o = document.createElement('option');
     o.value = lv.name;
-    o.textContent = `${lv.number ?? lv.index}: ${lv.name}${lv.title ? ` - ${lv.title}` : ''}${lv.cart ? ' [cart]' : ''}`;
+    o.textContent = `${lv.number ?? lv.index}: ${lv.name}${lv.title ? ` - ${lv.title}` : ''}${lv.cart ? ' [cart]' : ''}${lv.locked ? ' [locked]' : ''}`;
     sel.append(o);
   }
   if (!S.levels.some((l) => l.name === S.name)) {
@@ -1707,6 +1728,11 @@ async function save() {
     toast(`Cannot save yet: ${problem}`, 'error');
     return false;
   }
+  const locked = lockedLevel();
+  if (locked) {
+    toast(lockMessage(locked), 'error');
+    return false;
+  }
   const exists = S.levels.some((l) => l.name === S.name);
   if (exists && S.loaded === null && !confirm(`${S.name} already exists in the game. Replace it?`)) return false;
   const body = levelText();
@@ -1717,7 +1743,7 @@ async function save() {
     localStorage.removeItem(DRAFT_KEY);
     await refreshLevels();
     syncForm();
-    toast(`Saved ${res.path} as level ${S.number}, map ${res.index}. Run \`task build\` (or press "Run in emulator") to play it.`);
+    toast(S.hosted ? `Saved ${S.name} as level ${S.number}. Everyone who opens the editor can see it now.` : `Saved ${res.path} as level ${S.number}, map ${res.index}. Run \`task build\` (or press "Run in emulator") to play it.`);
     return true;
   } catch (e) {
     toast(`Not saved: ${e.message}`, 'error');
@@ -2049,6 +2075,7 @@ async function boot() {
   S.server = !staticCopy;
   tables = makeTables(api);
   S.cartLimits = api.cart || null;
+  S.hosted = !!api.hosted;
   atlas = new Atlas(api);
   sprites = api.sprites.map((s) => ({ rows: s.rows, eyes: s.eyes, thirdPx: s.thirdPx }));
   ctx = canvas.getContext('2d');

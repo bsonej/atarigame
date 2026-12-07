@@ -38,7 +38,8 @@ def main() -> None:
     docs = ROOT / "docs"
     if docs.exists():
         shutil.rmtree(docs)
-    shutil.copytree(ROOT / "web", docs)
+    # (lockbox.html is the shared editor's admin page: it means nothing on a copy that has no server)
+    shutil.copytree(ROOT / "web", docs, ignore=shutil.ignore_patterns("lockbox.*"))
     print("docs/")
 
 

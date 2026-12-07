@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Level locks</title>
+  <link rel="stylesheet" href="style.css">
+  <style>
+    body { display: block; padding: 24px; }
+    main.lockbox { display: block; max-width: 760px; margin: 0 auto; }
+    table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+    th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+    th { color: var(--dim); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
+    td.num { text-align: right; font-variant-numeric: tabular-nums; }
+    tr.locked td.name { color: var(--warn); }
+    .state { color: var(--dim); font-size: 12px; }
+    #msg { min-height: 1.4em; }
+    input[type=password] { font: inherit; color: var(--text); background: #2e323d; border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; width: 260px; }
+  </style>
+</head>
+<body>
+  <main class="lockbox">
+    <h1>Level locks</h1>
+    <p class="help tight">Lock a level and nobody can save over it. Everyone can still see it, play it and duplicate it. The levels that come with
+      the game are always locked. This page is not linked from the editor; the passphrase is what protects it.</p>
+    <div class="row">
+      <input id="pass" type="password" placeholder="Admin passphrase" autocomplete="current-password">
+      <button id="open" class="primary">Open</button>
+      <a class="button" href="./" title="The level editor">Editor</a>
+    </div>
+    <p id="msg" class="help tight"></p>
+    <table id="table" hidden>
+      <thead><tr><th class="num">#</th><th>Level</th><th>Title</th><th>Saved</th><th>Locked</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </main>
+  <script type="module" src="lockbox.mjs"></script>
+</body>
+</html>
